@@ -68,6 +68,8 @@ The desktop calls `ps_disc_probe` and `ps_disc_workflow_run` for [PS1 / PS2](PS-
 
 PS3 `decrypt` and `export` with `decryptBeforeExport: true` can match a key offline without a file path. Real decryption requires `allowDecrypt: true`. A successful run reports `keySource` as `bundled`, `local`, `file` or `redump`. A preview never claims a match. The desktop-only `ps3_decrypt_iso` accepts an empty `keyPath` for offline matching.
 
+The desktop image tools save `<name>.dec.iso` in an existing folder. An unavailable folder returns `PS3_DECRYPT_DIRECTORY`. After checking the source, `ps3_export_game` accepts a new or empty local folder. The combined action uses `exported` beside the decrypted ISO. If export fails, the ISO remains available for a retry. The separate `ps3 run` workflow requires a new `outputDir` for the entire job.
+
 ## WebUI
 
 See [server setup](LINUX-HEADLESS.md). All API requests require a Bearer token. The same-origin browser bridge sends JSON to `POST /api/v1/ipc` with `Content-Type: application/json` and `X-Blushift-Confirm: true`. This header is a transport check. Commands that require explicit confirmation still check their own request fields.

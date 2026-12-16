@@ -2175,7 +2175,7 @@ export interface Ps3DecryptRequest {
   outputDir: string;
   /** 留空使用内置密钥库；填写绝对路径时只使用指定文件。 */
   keyPath: string;
-  /** 必须为 true：确认自有盘个人备份 + 自行承担法律风险。 */
+  /** 确认用户有权备份此光盘。 */
   confirmOwnedDisc: boolean;
 }
 
@@ -2210,7 +2210,7 @@ export interface Ps3ExportRequest {
 /**
  * 导出 PS3 游戏文件（解密 ISO / 已解密目录 → 空输出目录；不覆盖、不脱壳 EBOOT）。
  *
- * 输出：`PS3_GAME/**`、`PS3_DISC.SFB` 与 `ps3-export-manifest.json`。
+ * 输出 `PS3_GAME/**`、`ps3-export-manifest.json` 和来源中已有的 `PS3_DISC.SFB`。
  * reject 码：`[PS3_LEGAL_CONFIRM_REQUIRED]` / `[PS3_EXPORT_INVALID_INPUT]` /
  * `[PS3_EXPORT_NOT_PS3_UDF]` / `[PS3_EXPORT_UNSAFE_PATH]` / `[PS3_EXPORT_CANCELLED]` /
  * `[PLATFORM_BUSY]`。

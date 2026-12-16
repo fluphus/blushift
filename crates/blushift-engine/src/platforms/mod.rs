@@ -1073,8 +1073,8 @@ fn emit_platform_progress(
     );
 }
 
-const LEGAL_CONFIRM_REQUIRED: &str = "[PS3_LEGAL_CONFIRM_REQUIRED] 需要先勾选「我确认这是我拥有/合法持有的 \
-PS3 光盘的个人备份，仅在本机个人使用，并自行承担绕过技术措施的法律风险」。";
+const LEGAL_CONFIRM_REQUIRED: &str =
+    "[PS3_LEGAL_CONFIRM_REQUIRED] 请确认有权备份这张光盘，并在请求中设置 confirmOwnedDisc: true。";
 
 /// 校验命令参数里的路径：绝对路径 + 存在 + 类型（目录/文件）。
 fn validate_absolute_path(
@@ -1226,7 +1226,8 @@ pub fn ps3_decrypt_iso(
     let key_path = (!key_path.trim().is_empty())
         .then(|| validate_absolute_path(&key_path, "dkey 文件", false))
         .transpose()?;
-    let output_dir = validate_absolute_path(&output_dir, "输出目录", true)?;
+    let output_dir = validate_absolute_path(&output_dir, "输出目录", true)
+        .map_err(|_| "[PS3_DECRYPT_DIRECTORY] 请选择已有的解密输出文件夹。".to_string())?;
     let output = decrypted_output_path(&input, &output_dir);
 
     let cancel = runtime.platform_task.register(&task_id)?;
@@ -1324,7 +1325,8 @@ pub fn ps3_export_game(
         return Err(LEGAL_CONFIRM_REQUIRED.to_string());
     }
     let source = validate_absolute_any(&source_path, "导出源")?;
-    let output_dir = validate_absolute_path(&output_dir, "输出目录", true)?;
+    // “解密并导出”会传入尚未创建的 exported 子目录。源预检通过后由导出器统一校验和创建。
+    let output_dir = validate_absolute_any(&output_dir, "输出目录")?;
 
     let cancel = runtime.platform_task.register(&task_id)?;
     let result = (|| -> Result<ps3_export::ExportReport, String> {

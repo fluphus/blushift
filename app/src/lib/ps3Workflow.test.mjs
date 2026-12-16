@@ -189,6 +189,28 @@ test("platform settings keep both switches and directories while dropping obsole
     { ...enabled, keyDir: null, ps3OutputRoot: null });
 });
 
+test("local PS3 tools distinguish an existing ISO folder from a new export folder in all languages", () => {
+  try {
+    for (const [locale, existing, empty, builtIn] of [
+      ["zh-CN", "已有文件夹", "空文件夹", "内置密钥库"],
+      ["en", "existing folder", "empty folder", "built-in database"],
+      ["ja", "既存のフォルダー", "空のフォルダー", "内蔵"],
+    ]) {
+      chooseLanguage(locale);
+      const html = renderToStaticMarkup(react.createElement(desktop.PlatformSupportCard, {
+        drive: "", platform: null, revision: 1, onReturnToLocal() {}, onActivity() {},
+      }));
+      for (const s of [existing, empty, builtIn, ".dec.iso", "exported"]) assert.ok(html.includes(s), s);
+      assert.doesNotMatch(html, /D:\\Rips|undefined/);
+      const output = platformError("[PS3_DECRYPT_DIRECTORY] details");
+      assert.equal(output.message, "[PS3_DECRYPT_DIRECTORY]");
+      assert.ok(platformError("[PS3_EXPORT_INVALID_INPUT] details").title.includes(empty));
+      if (locale === "en") assert.doesNotMatch(output.title, /\p{Script=Han}/u);
+      if (locale === "ja") assert.match(output.title, /[ぁ-ん]/);
+    }
+  } finally { chooseLanguage("system"); }
+});
+
 test("PS3 backup, built-in decryption and export requests are independent of external tool access", () => {
   const settings = { ...enabled, keyDir: "/keys" };
   for (const action of ["raw", "decrypt", "export"]) {

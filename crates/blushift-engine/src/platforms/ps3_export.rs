@@ -1,7 +1,7 @@
 //! PS3 游戏文件**导出**（解密 ISO → `PS3_GAME` 树；或已解密目录 → 复制）。
 //!
 //! 边界：
-//! - 只读源（UDF / ISO9660 镜像或目录），只写用户显式选择的**空输出目录**；
+//! - 只读源（UDF / ISO9660 镜像或目录），只写用户指定的新目录或空目录；
 //! - 输出目录非空/位于源内 → 拒绝；文件用 `create_new` 创建，**绝不覆盖**已有文件；
 //! - UDF/目录中的名称逐一做路径安全校验（拒绝 `..`、分隔符、NUL、Windows 保留名等）；
 //! - 只导出 `PS3_GAME/**` 与根目录 `PS3_DISC.SFB`；不复制 `PS3_UPDATE` 等非游戏内容；
@@ -64,7 +64,7 @@ impl ExportError {
                 "已取消；已导出的文件保留在输出目录（不会删除已完成文件）。".to_string()
             }
             Self::UnsafePath(name) => {
-                format!("源内文件/目录名不安全，已停止导出（避免路径穿越）：{name:?}")
+                format!("路径不安全，已停止导出：{name:?}")
             }
         }
     }
@@ -225,46 +225,59 @@ fn prepare_output_dir(
     output_dir: &Path,
     source_is_directory: bool,
 ) -> Result<(), ExportError> {
-    if !output_dir.is_absolute() {
+    if !output_dir.is_absolute()
+        || !super::local_path_syntax(output_dir)
+        || output_dir
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+    {
         return Err(ExportError::InvalidInput(
-            "输出目录必须是绝对路径".to_string(),
+            "导出目录必须是本机绝对路径，不能包含 ..".to_string(),
         ));
     }
-    if output_dir.exists() {
-        let metadata = std::fs::symlink_metadata(output_dir)
-            .map_err(|error| ExportError::Io(format!("读取输出目录失败：{error}")))?;
-        if is_link(&metadata) {
-            return Err(ExportError::UnsafePath(output_dir.display().to_string()));
+    // 先检查已有的父目录，拒绝在只读源中创建任何子目录。
+    let read_error = |error| ExportError::Io(format!("读取输出目录失败：{error}"));
+    let mut existing = output_dir;
+    let metadata = loop {
+        match existing.symlink_metadata() {
+            Ok(metadata) => break metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                existing = existing.parent().ok_or_else(|| read_error(error))?;
+            }
+            Err(error) => return Err(read_error(error)),
         }
-        if !metadata.is_dir() {
-            return Err(ExportError::InvalidInput(
-                "输出路径已存在且不是目录".to_string(),
-            ));
-        }
-        let mut entries = std::fs::read_dir(output_dir)
-            .map_err(|error| ExportError::Io(format!("读取输出目录失败：{error}")))?;
-        if entries.next().is_some() {
-            return Err(ExportError::InvalidInput(
-                "输出目录非空：为避免覆盖已有文件，请选择空目录或新建目录".to_string(),
-            ));
-        }
-    } else {
+    };
+    if is_link(&metadata) {
+        return Err(ExportError::UnsafePath(existing.display().to_string()));
+    }
+    if !metadata.is_dir() {
+        return Err(ExportError::InvalidInput("导出路径不是目录".to_string()));
+    }
+    if source_is_directory
+        && existing.canonicalize().map_err(read_error)?.starts_with(
+            source
+                .canonicalize()
+                .map_err(|error| ExportError::Io(format!("解析源目录失败：{error}")))?,
+        )
+    {
+        return Err(ExportError::InvalidInput(
+            "导出目录不能位于来源目录内".to_string(),
+        ));
+    }
+    if existing != output_dir {
         std::fs::create_dir_all(output_dir)
             .map_err(|error| ExportError::Io(format!("创建输出目录失败：{error}")))?;
-    }
-    let output_canonical = std::fs::canonicalize(output_dir)
-        .map_err(|error| ExportError::Io(format!("解析输出目录真实路径失败：{error}")))?;
-    let source_canonical = std::fs::canonicalize(source)
-        .map_err(|error| ExportError::Io(format!("解析源真实路径失败：{error}")))?;
-    if source_is_directory {
-        if output_canonical.starts_with(&source_canonical) {
-            return Err(ExportError::InvalidInput(
-                "输出目录不能位于导出源内部（避免递归复制/覆盖）".to_string(),
-            ));
+        if is_link(&output_dir.symlink_metadata().map_err(read_error)?) {
+            return Err(ExportError::UnsafePath(output_dir.display().to_string()));
         }
-    } else if output_canonical == source_canonical {
+    }
+    if std::fs::read_dir(output_dir)
+        .map_err(read_error)?
+        .next()
+        .is_some()
+    {
         return Err(ExportError::InvalidInput(
-            "输出目录不能与导出源文件相同".to_string(),
+            "请选择空目录或新建目录，避免覆盖已有文件".to_string(),
         ));
     }
     Ok(())
@@ -738,6 +751,64 @@ mod tests {
     }
 
     #[test]
+    fn desktop_decrypt_and_export_creates_the_missing_subfolder_once() {
+        let temp = TempDir::new("ps3-desktop-export");
+        let decrypted = decrypt_fixture(&temp);
+        let output = temp.path().join("exported");
+        let runtime = crate::runtime::EngineRuntime::new();
+        let run = |path: &Path, confirmed| {
+            crate::platforms::ps3_export_game(
+                &runtime,
+                "desktop-export".into(),
+                decrypted.display().to_string(),
+                path.display().to_string(),
+                confirmed,
+            )
+        };
+        assert!(
+            run(&output, false)
+                .unwrap_err()
+                .starts_with("[PS3_LEGAL_CONFIRM_REQUIRED]")
+        );
+        assert!(!output.exists());
+        let report = run(&output, true).expect("桌面端自动创建 exported 子目录");
+        assert_eq!(report.title_id.as_deref(), Some("BCES-01584"));
+        let sfo = output.join("PS3_GAME/PARAM.SFO");
+        assert_eq!(
+            std::fs::read(&sfo).unwrap(),
+            build_synthetic_ps3_udf_iso().param_sfo
+        );
+        std::fs::write(&sfo, b"keep").unwrap();
+        assert!(
+            run(&output, true)
+                .unwrap_err()
+                .starts_with("[PS3_EXPORT_INVALID_INPUT]")
+        );
+        assert_eq!(std::fs::read(&sfo).unwrap(), b"keep");
+        let empty = temp.path().join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        assert!(run(&empty, true).is_ok());
+        assert!(empty.join(MANIFEST_FILE_NAME).is_file());
+    }
+
+    #[test]
+    fn desktop_export_prechecks_the_source_before_creating_directories() {
+        let temp = TempDir::new("ps3-desktop-invalid");
+        let output = temp.path().join("new/exported");
+        let source = temp.path().join("invalid.iso");
+        std::fs::write(&source, b"invalid").unwrap();
+        let result = crate::platforms::ps3_export_game(
+            &crate::runtime::EngineRuntime::new(),
+            "invalid-export".into(),
+            source.display().to_string(),
+            output.display().to_string(),
+            true,
+        );
+        assert!(result.unwrap_err().starts_with("[PS3_EXPORT_NOT_PS3_UDF]"));
+        assert!(!temp.path().join("new").exists());
+    }
+
+    #[test]
     fn decrypt_then_export_iso_copies_game_tree_and_manifest() {
         let temp = TempDir::new("ps3-export-iso");
         let decrypted = decrypt_fixture(&temp);
@@ -861,6 +932,17 @@ mod tests {
         let error = export_ps3(&source_root, &nested_output, &cancel, &mut progress)
             .expect_err("输出目录位于源内必须拒绝");
         assert_eq!(error.code(), "PS3_EXPORT_INVALID_INPUT");
+        assert!(!nested_output.exists(), "拒绝递归导出时不应修改来源目录");
+        let traversal = temp.path().join("new/../escaped");
+        assert!(prepare_output_dir(&source_root, &traversal, true).is_err());
+        assert!(!temp.path().join("new").exists());
+        #[cfg(unix)]
+        {
+            let alias = temp.path().join("alias");
+            std::os::unix::fs::symlink(&source_root, &alias).unwrap();
+            assert!(prepare_output_dir(&source_root, &alias.join("new/exported"), true).is_err());
+            assert!(!source_root.join("new").exists());
+        }
     }
 
     #[test]

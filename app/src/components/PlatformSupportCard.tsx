@@ -109,6 +109,7 @@ const KEY_DIR_NOTE: Record<string, string> = labels({
 
 const PS3_HINTS: Record<string, string> = labels({
   PS3_DECRYPT_DISABLED: "在设置中关闭「仅允许原盘备份」并保存后即可解密。",
+  PS3_DECRYPT_DIRECTORY: "请选择已有的文件夹来保存解密后的 ISO。",
   PS3_KEY_NOT_FOUND: "未找到匹配的密钥。请核对光盘版本，或指定 dkey 文件。",
   PS3_KEY_DIRECTORY: "请检查本地密钥目录，或取消勾选该目录。",
   PS3_KEY_NETWORK: "无法下载 Redump 密钥库，请检查网络或指定 dkey 文件。",
@@ -122,7 +123,8 @@ function platformError(error: string) {
   if (code && Object.prototype.hasOwnProperty.call(PS3_HINTS, code)) {
     return { title: PS3_HINTS[code], message: `[${code}]` };
   }
-  const title = code === "PS3_KEY_PROBE" ? tr("无法验证密钥。若镜像已解密，请直接导出。")
+  const title = code === "PS3_EXPORT_INVALID_INPUT" ? tr("请检查导出源，并选择空文件夹或新路径。")
+    : code === "PS3_KEY_PROBE" ? tr("无法验证密钥。若镜像已解密，请直接导出。")
     : code === "PS3_DKEY_UNREADABLE" || code === "PS3_DKEY_INVALID"
       ? tr("请检查指定的密钥文件，或留空使用内置库。")
       : tr("PlayStation 操作失败");
@@ -711,6 +713,8 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
       setError(null);
       setProgress(null);
       setDecryptReport(null);
+      if (thenExport) setExportReport(null);
+      let decryptedPath = "";
       try {
         const report = await ps3DecryptIso({
           taskId,
@@ -721,14 +725,6 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
         });
         if (!mountedRef.current) return;
         setDecryptReport(report);
-        toast.push({
-          source: "user",
-          kind: "success",
-          title: tr("解密完成并通过 PARAM.SFO 校验"),
-          message: tr("输出：{0}（TITLE_ID：{1}）", report.outputPath, report.titleId ?? tr("未读取")),
-          detail:
-            report.warnings.length > 0 ? report.warnings.join("；") : undefined,
-        });
         if (thenExport) {
           setBusy("export");
           const exportTaskId = newTaskId("ps3-export");
@@ -736,7 +732,7 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
           setProgress(null);
           const directory = decryptOutputDir.trim();
           const exportDir = directory.replace(/[\\/]+$/, "") + (directory.startsWith("/") ? "/" : "\\") + "exported";
-          setExportReport(null);
+          decryptedPath = report.outputPath;
           const exported = await ps3ExportGame({
             taskId: exportTaskId,
             sourcePath: report.outputPath,
@@ -752,9 +748,21 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
             message: tr("已导出 {0} 个文件（{1}）到 {2}", exported.files, formatBytes(exported.totalBytes), exported.outputDir),
             detail: exported.manifestPath,
           });
+        } else {
+          toast.push({
+            source: "user",
+            kind: "success",
+            title: tr("解密完成并通过 PARAM.SFO 校验"),
+            message: tr("输出：{0}（TITLE_ID：{1}）", report.outputPath, report.titleId ?? tr("未读取")),
+            detail: report.warnings.length > 0 ? report.warnings.join("；") : undefined,
+          });
         }
       } catch (runError) {
-        if (mountedRef.current) setError(toErrorMessage(runError));
+        if (mountedRef.current) {
+          // 导出失败时可以直接重试，无需再解密。保留用户已填的独立导出源。
+          if (decryptedPath) setExportSource((current) => current.trim() ? current : decryptedPath);
+          setError(toErrorMessage(runError));
+        }
       } finally {
         activeTaskRef.current = null;
         if (mountedRef.current) {
@@ -1470,7 +1478,7 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
                 value={isoPath}
                 disabled={busyAny}
                 spellCheck={false}
-                placeholder={tr("例如 D:\\Rips\\PS3\\game.iso")}
+                placeholder={tr("选择未解密的 ISO 文件")}
                 onChange={(event) => setIsoPath(event.target.value)}
               />
               <button
@@ -1513,7 +1521,7 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
 
           <div className="cd-field mkv-field-wide">
             <label className="cd-field-label" htmlFor="ps3-decrypt-out">
-              {tr("解密输出目录（生成 <ISO 文件名>.dec.iso）")}
+              {tr("解密后保存到")}
             </label>
             <div className="mkv-inline-row">
               <input
@@ -1523,7 +1531,7 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
                 value={decryptOutputDir}
                 disabled={busyAny}
                 spellCheck={false}
-                placeholder={tr("例如 D:\\Rips\\PS3\\decrypted")}
+                placeholder={tr("选择已有文件夹，保存为 <原文件名>.dec.iso")}
                 onChange={(event) => setDecryptOutputDir(event.target.value)}
               />
               <button
@@ -1555,7 +1563,7 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
             className="btn small"
             disabled={!decryptReady}
             onClick={() => void runDecrypt(true)}
-            title={tr("解密到输出目录，然后导出到其下 exported 子目录")}
+            title={tr("保留解密后的 ISO，将游戏文件写入同一目录下的 exported 文件夹")}
           >
             {busy === "export" ? tr("导出中…") : tr("解密并导出")}
           </button>
@@ -1577,9 +1585,6 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
             <div className="headless-status-row">
               <span className="muted mono">{decryptReport.outputPath}</span>
             </div>
-            <div className="headless-status-row">
-              <span className="badge ok">{tr("PARAM.SFO 校验通过")}</span>
-            </div>
             {decryptReport.warnings.length > 0 && (
               <ul className="notes">
                 {decryptReport.warnings.map((warning, index) => (
@@ -1595,7 +1600,7 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
         <div className="mkv-form-grid">
           <div className="cd-field mkv-field-wide">
             <label className="cd-field-label" htmlFor="ps3-export-source">
-              {tr("导出源（解密 ISO 或游戏目录）")}
+              {tr("导出源")}
             </label>
             <div className="mkv-inline-row">
               <input
@@ -1605,7 +1610,7 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
                 value={exportSource}
                 disabled={busyAny}
                 spellCheck={false}
-                placeholder={tr("例如 D:\\Rips\\PS3\\decrypted\\game.dec.iso")}
+                placeholder={tr("选择已解密的 ISO 或游戏文件夹")}
                 onChange={(event) => setExportSource(event.target.value)}
               />
               <button
@@ -1629,7 +1634,7 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
 
           <div className="cd-field mkv-field-wide">
             <label className="cd-field-label" htmlFor="ps3-export-out">
-              {tr("导出输出目录（必须为空或不存在）")}
+              {tr("导出到")}
             </label>
             <div className="mkv-inline-row">
               <input
@@ -1639,21 +1644,20 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
                 value={exportOutputDir}
                 disabled={busyAny}
                 spellCheck={false}
-                placeholder={tr("例如 D:\\Rips\\PS3\\extracted")}
+                placeholder={tr("选择空文件夹或填写新路径")}
                 onChange={(event) => setExportOutputDir(event.target.value)}
               />
               <button
                 type="button"
                 className="btn small ghost"
                 disabled={busyAny}
-                onClick={() => void pickOutputDir(setExportOutputDir, tr("选择导出输出目录"))}
+                onClick={() => void pickOutputDir(setExportOutputDir, tr("选择导出目录"))}
               >
                 {tr("选择目录")}
               </button>
             </div>
             <p className="mkv-card-note">
-              {tr("输出")} <span className="mono">PS3_GAME/**</span>、<span className="mono">PS3_DISC.SFB</span>{" "}
-              {tr("与导出清单。")}
+              {tr("导出 PS3_GAME、清单和光盘上已有的 PS3_DISC.SFB。")}
             </p>
           </div>
         </div>

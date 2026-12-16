@@ -1,18 +1,6 @@
-//! PS3（PlayStation 3）raw-only 解析：盘头扇区 0/1、加密区域表、`PS3_DISC.SFB`、
-//! `PARAM.SFO`、`ICON0/PIC0/PIC1` 引用。
-//!
-//! # 安全边界（P0）
-//!
-//! - **只读普通文件/目录**：本模块不打开物理光驱设备（`\\.\X:`）、不发 SCSI/SPTI 命令、
-//!   不启动外部进程、不联网；先读 raw ISO 的前两个扇区识别，再尝试读取 PARAM.SFO。
-//! - **零密钥**：不读取/不推导/不复制 disc key、dkey、IRD、SELF/EBOOT 密钥；加密区域表只
-//!   描述「哪些扇区区间是加密的」这一结构，不含任何密钥材料。
-//! - **不伪造**：任何解析失败都返回明确结果（`metadataLocked` / `PS3_PROBE_NOT_PS3`），
-//!   绝不把随机字节当标题、封面或 TITLE_ID；不是 PNG 的候选图直接丢弃。
-//! - **只读扫描**：本模块不提供、不封装任何绕过 Sony 技术措施的能力。
-//!
-//! 公开格式依据 `docs/PS3-SUPPORT.md`（PS3 Developer Wiki 的公开布局），但 SFB/SFO/盘头
-//! 一律按「不可信输入」处理：所有偏移/长度/条目数都做边界与上限校验，任何异常都不 panic。
+//! 只读识别 PS3 镜像和目录，解析盘头、加密区间、SFB、SFO 和图片引用。
+//! 扫描不访问物理光驱、不联网，也不匹配密钥。元数据不可读时保留已验证的盘头信息。
+//! 盘头、SFB 和 SFO 均为不可信输入，解析前检查偏移、长度和条目数。
 
 use std::collections::HashSet;
 use std::fmt;
@@ -410,7 +398,7 @@ fn read_sfb_string(
 // PARAM.SFO（最小解析：TITLE / TITLE_ID / VERSION / APP_VER / PARENTAL_LEVEL）
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// `PARAM.SFO` 中 P0 展示所需字段（未知 key / 非预期 data format 忽略）。
+/// `PARAM.SFO` 中的展示字段（忽略未知键和非预期格式）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Ps3Sfo {
@@ -534,7 +522,7 @@ pub fn parse_ps3_sfo(bytes: &[u8]) -> Result<Ps3Sfo, Ps3ParseError> {
             "PARENTAL_LEVEL" if data_format == 0x0404 => {
                 sfo.parental_level = Some(read_le_u32(data, 0, "SFO PARENTAL_LEVEL")?);
             }
-            // 未知 key：忽略（P0 只取展示所需字段，不落整份 SFO）。
+            // 只读取展示所需的字段。
             _ => {}
         }
     }
@@ -932,7 +920,7 @@ fn scan_mounted_directory(path: &Path) -> Result<PlatformScan, PlatformError> {
         format!("卷结构标记：{}", markers.join(" / ")),
     ));
 
-    // 多游戏盘（PS3_GM01..）：P0 只读主 PS3_GAME，其余仅提示，不建多标题卡。
+    // 多游戏盘只读取主 PS3_GAME 目录。
     let multi_game_count = match std::fs::read_dir(&root) {
         Ok(entries) => entries
             .flatten()
@@ -949,7 +937,7 @@ fn scan_mounted_directory(path: &Path) -> Result<PlatformScan, PlatformError> {
     };
     if multi_game_count > 0 {
         scan.warnings.push(format!(
-            "发现 {multi_game_count} 个 PS3_GMxx 多游戏目录：P0 只读取主 PS3_GAME，其余不建卡。"
+            "另有 {multi_game_count} 个 PS3_GMxx 目录。只读取了主目录 PS3_GAME。"
         ));
     }
 

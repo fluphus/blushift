@@ -21,6 +21,8 @@ import {
   toErrorMessage,
 } from "../lib/ipc";
 import type {
+  PlatformCapabilitiesDto,
+  PlatformKind,
   PlatformProgressEventDto,
   PlatformScanDto,
   PlatformSupportConfigDto,
@@ -105,17 +107,26 @@ const KEY_DIR_NOTE: Record<string, string> = labels({
   invalidKind: "请选择文件夹，或留空使用内置库。",
 });
 
-function platformErrorTitle(error: string): string {
-  switch (/^\[([A-Z0-9_]+)\]/.exec(error)?.[1]) {
-    case "PS3_KEY_NOT_FOUND": return tr("没有匹配的光盘密钥");
-    case "PS3_KEY_PROBE": return tr("无法验证密钥。若镜像已解密，请直接导出。");
-    case "PS3_KEY_DIRECTORY": return tr("请检查本地密钥目录，或取消勾选该目录。");
-    case "PS3_KEY_NETWORK": return tr("无法下载 Redump 密钥库，请检查网络或指定 dkey 文件。");
-    case "PS3_KEY_ARCHIVE": return tr("无法读取密钥压缩包。");
-    case "PS3_DKEY_UNREADABLE":
-    case "PS3_DKEY_INVALID": return tr("请检查指定的密钥文件，或留空使用内置库。");
-    default: return tr("PlayStation 操作失败");
+const PS3_HINTS: Record<string, string> = labels({
+  PS3_DECRYPT_DISABLED: "在设置中关闭「仅允许原盘备份」并保存后即可解密。",
+  PS3_KEY_NOT_FOUND: "未找到匹配的密钥。请核对光盘版本，或指定 dkey 文件。",
+  PS3_KEY_DIRECTORY: "请检查本地密钥目录，或取消勾选该目录。",
+  PS3_KEY_NETWORK: "无法下载 Redump 密钥库，请检查网络或指定 dkey 文件。",
+  PS3_KEY_ARCHIVE: "无法读取密钥压缩包。请检查文件是否完整且不超过 8 MiB。",
+  PS3_KEY_LIMIT: "密钥数量过多。请缩小查找范围，或指定 dkey 文件。",
+});
+
+function platformError(error: string) {
+  const code = /^\[([A-Z0-9_]+)\]/.exec(error)?.[1];
+  // Fixed errors need one translated explanation. Keep variable diagnostics verbatim.
+  if (code && Object.prototype.hasOwnProperty.call(PS3_HINTS, code)) {
+    return { title: PS3_HINTS[code], message: `[${code}]` };
   }
+  const title = code === "PS3_KEY_PROBE" ? tr("无法验证密钥。若镜像已解密，请直接导出。")
+    : code === "PS3_DKEY_UNREADABLE" || code === "PS3_DKEY_INVALID"
+      ? tr("请检查指定的密钥文件，或留空使用内置库。")
+      : tr("PlayStation 操作失败");
+  return { title, message: error };
 }
 
 const CAPABILITY_STATE_LABEL: Record<string, string> = labels({
@@ -124,6 +135,35 @@ const CAPABILITY_STATE_LABEL: Record<string, string> = labels({
   experimental: "实验性",
   unsupported: "不支持",
 });
+
+const CAPABILITY_LABELS = labels({
+  probe: "探测", metadata: "元数据", rawDump: "整盘备份", decrypt: "解密", export: "导出",
+} satisfies Record<keyof PlatformCapabilitiesDto, string>);
+
+const PS3_NOTES = labels({
+  probe: "只读识别指定光驱、ISO 或已挂载 PS3_GAME 目录。不会提升权限或操作托盘。",
+  metadata: "从目录或可读 ISO 的 PARAM.SFO 解析 TITLE、TITLE_ID、APP_VER 和 VERSION；无法读取时保留盘头信息。",
+  rawDump: "按光驱报告的容量只读备份 2048 字节逻辑扇区并计算 SHA-256。需要兼容光驱和读取权限。",
+  decrypt: "解密时默认使用内置密钥库离线匹配，也可指定 dkey 文件。桌面解密须关闭「仅允许原盘备份」。",
+  export: "从可读 ISO 或游戏目录导出 PS3_GAME 和已有的 PS3_DISC.SFB，保留原始 EBOOT。",
+} satisfies Record<keyof PlatformCapabilitiesDto, string>);
+
+const PS_DISC_NOTES = labels({
+  probe: "只读检查 ISO、BIN 或 CUE 的引导文件和可执行头。",
+  metadata: "显示启动文件、轨数及可识别的盘号，不猜测游戏名。",
+  decrypt: "普通游戏数据可直接读取，不提供专有保护解密。",
+  export: "保留镜像，不另行解包。",
+});
+
+function capabilityNote(platform: PlatformKind, key: keyof PlatformCapabilitiesDto, fallback: string) {
+  if (platform === "ps3") return PS3_NOTES[key];
+  if (platform === "ps1" || platform === "ps2") {
+    if (key !== "rawDump") return PS_DISC_NOTES[key];
+    return platform === "ps1" ? tr("redumper 备份 CD 为 2352 字节 BIN/CUE，保留音轨。")
+      : tr("redumper 备份 CD 为 2352 字节 BIN/CUE，DVD 为 2048 字节逻辑 ISO。");
+  }
+  return platform === "xbox" || platform === "saturn" ? tr("暂不支持此平台。") : fallback;
+}
 
 function confidenceBadgeClass(confidence: string): string {
   switch (confidence) {
@@ -324,7 +364,7 @@ function workflowRequest(
   if (dkeyPath && (searchKeyDir || useRedump)) return tr("指定 dkey 文件时不能同时自动匹配。");
   if (dkeyPath && !isLocalAbsolutePath(dkeyPath)) return tr("请指定 dkey 文件的完整路径。");
   if (searchKeyDir && (!dkeyDir || !isLocalAbsolutePath(dkeyDir))) return tr("请先在设置中保存本地密钥目录。");
-  if (!dryRun && decrypt && settings.rawOnly) return tr("请先在「设置」中允许 PS3 解密并保存。");
+  if (!dryRun && decrypt && settings.rawOnly) return PS3_HINTS.PS3_DECRYPT_DISABLED;
   return {
     action,
     ...common,
@@ -557,7 +597,7 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
     setError(null);
     try {
       const picked = await dialogPickFile({
-        title: tr("选择 PS3 raw ISO"),
+        title: tr("选择 PS3 原始 ISO"),
         filters: [{ name: tr("光盘镜像（ISO/IMG）"), extensions: ["iso", "img"] }],
       });
       if (picked === null || !mountedRef.current) return;
@@ -590,7 +630,7 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
   const pickIsoForDecrypt = useCallback(async () => {
     try {
       const picked = await dialogPickFile({
-        title: tr("选择要解密的 PS3 原始 ISO（仅限自有光盘备份）"),
+        title: tr("选择 PS3 原始 ISO"),
         defaultPath: isoPath.trim() === "" ? null : isoPath.trim(),
         filters: [{ name: tr("光盘镜像（ISO/IMG）"), extensions: ["iso", "img"] }],
       });
@@ -604,7 +644,7 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
     const defaultDir = config?.settings.keyDir ?? null;
     try {
       const picked = await dialogPickFile({
-        title: tr("选择你自备的 dkey 文件（16 字节原始或 32 位十六进制文本）"),
+        title: tr("选择 dkey"),
         defaultPath: keyPath.trim() !== "" ? keyPath.trim() : defaultDir,
         filters: [
           { name: "dkey", extensions: ["dkey", "bin", "txt", "key"] },
@@ -1040,8 +1080,7 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
 
       {error !== null && (
         <ErrorNote
-          title={platformErrorTitle(error)}
-          message={error}
+          {...platformError(error)}
           onDismiss={() => setError(null)}
         />
       )}
@@ -1212,7 +1251,7 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
           </button>
           {needsDecryptAccess ? (
             <>
-              <span className="muted">{tr("请在设置中取消「仅允许原盘备份」并保存。")}</span>
+              <span className="muted">{PS3_HINTS.PS3_DECRYPT_DISABLED}</span>
               <button type="button" className="btn small" disabled={busyAny} onClick={() => changeView("settings")}>{tr("打开设置")}</button>
             </>
           ) : !busyAny && typeof execution === "string" && (workflow.outputDir || !workflow.drive) && (
@@ -1410,7 +1449,7 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
 
         {rawOnly && (
           <div className="hint-line" role="status">
-            {tr("在设置中关闭「仅允许原盘备份」并保存后即可解密。")}
+            {PS3_HINTS.PS3_DECRYPT_DISABLED}
             <button type="button" className="btn small ghost" disabled={busyAny} onClick={() => changeView("settings")}>
               {tr("打开设置")}
             </button>
@@ -1668,28 +1707,23 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
             {config.platforms.map((entry) => (
               <div key={entry.platform} className="headless-status-row">
                 <span className="headless-status-item">
-                  <b>{entry.label}</b>
+                  <b>{entry.platform === "xbox" ? tr("Xbox（原版）") : entry.label}</b>
                 </span>
                 <span className="badge neutral">
                   {entry.status === "experimental" ? tr("实验性") : entry.status === "planned" ? tr("规划中") : entry.status}
                 </span>
-                {(
-                  [
-                    [tr("探测"), entry.capabilities.probe],
-                    [tr("元数据"), entry.capabilities.metadata],
-                    [tr("整盘备份"), entry.capabilities.rawDump],
-                    [tr("解密"), entry.capabilities.decrypt],
-                    [tr("导出"), entry.capabilities.export],
-                  ] as const
-                ).map(([label, capability]) => (
-                  <span
-                    key={`${entry.platform}-${label}`}
-                    className={capabilityBadgeClass(capability.state)}
-                    title={capability.note}
-                  >
-                    {label}：{CAPABILITY_STATE_LABEL[capability.state] ?? capability.state}
-                  </span>
-                ))}
+                {(Object.keys(CAPABILITY_LABELS) as (keyof PlatformCapabilitiesDto)[]).map((key) => {
+                  const capability = entry.capabilities[key];
+                  return (
+                    <span
+                      key={key}
+                      className={capabilityBadgeClass(capability.state)}
+                      title={capabilityNote(entry.platform, key, capability.note)}
+                    >
+                      {CAPABILITY_LABELS[key]}：{CAPABILITY_STATE_LABEL[capability.state] ?? capability.state}
+                    </span>
+                  );
+                })}
               </div>
             ))}
           </div>

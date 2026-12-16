@@ -5,7 +5,7 @@
 //! - 输出目录非空/位于源内 → 拒绝；文件用 `create_new` 创建，**绝不覆盖**已有文件；
 //! - UDF/目录中的名称逐一做路径安全校验（拒绝 `..`、分隔符、NUL、Windows 保留名等）；
 //! - 只导出 `PS3_GAME/**` 与根目录 `PS3_DISC.SFB`；不复制 `PS3_UPDATE` 等非游戏内容；
-//! - **不脱壳 EBOOT**（`EBOOT.BIN` 仍按原样复制；SELF→ELF 属于后续/外部流程）；
+//! - 按原样复制 `EBOOT.BIN`；
 //! - 不写注册表、不联网。
 
 use std::collections::HashSet;
@@ -113,7 +113,7 @@ pub struct ExportReport {
     pub elapsed_ms: u64,
 }
 
-/// 导出清单（写盘为 `ps3-export-manifest.json`；仅文件名/大小，不含内容/密钥）。
+/// 导出清单（`ps3-export-manifest.json`），含来源和文件元数据，不记录解密密钥。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ExportManifest {
@@ -129,8 +129,7 @@ struct ExportManifest {
     disclaimer: String,
 }
 
-const DISCLAIMER: &str = "仅限用户自有 PS3 光盘的个人备份在本机个人使用；不含任何密钥、IRD/dkey 内容或解密材料。\
-Blushift 不分发游戏文件、不提供规避技术措施的工具；保留原始 EBOOT.BIN。";
+const DISCLAIMER: &str = "清单包含来源路径和文件名，不记录解密密钥。分享前请检查个人信息。";
 
 /// 导出 PS3 游戏文件（ISO 或目录 → 输出目录；不覆盖、可取消）。
 pub fn export_ps3(
@@ -707,7 +706,7 @@ pub fn precheck_export_source(source: &Path) -> Result<&'static str, ExportError
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 测试（合成 UDF ISO / 临时目录；不提交任何真实光盘/密钥数据）
+// 测试使用合成 UDF ISO 和临时目录。
 // ─────────────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -778,6 +777,9 @@ mod tests {
                 .expect("清单应是合法 JSON");
         assert_eq!(manifest["schemaVersion"], 1);
         assert_eq!(manifest["titleId"], "BCES-01584");
+        assert_eq!(manifest["disclaimer"], DISCLAIMER);
+        assert!(manifest.get("key").is_none());
+        assert!(manifest.get("keyPath").is_none());
         assert!(manifest["totalFiles"].as_u64().unwrap_or(0) >= 4);
         let entries = manifest["files"].as_array().expect("files 数组");
         assert!(entries.iter().any(|entry| {

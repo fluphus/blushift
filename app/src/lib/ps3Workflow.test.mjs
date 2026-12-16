@@ -27,13 +27,13 @@ function load(file, modules, extra = "") {
   return exports;
 }
 
-const { EMPTY_WORKFLOW, formFromSettings, settingsFromForm, workflowRequest, WorkflowReport, platformErrorTitle, PlatformSupportCard, EMPTY_DISC, discRequest, approveDisc, DiscResult } = load(
+const { EMPTY_WORKFLOW, formFromSettings, settingsFromForm, workflowRequest, WorkflowReport, platformError, capabilityNote, PlatformSupportCard, EMPTY_DISC, discRequest, approveDisc, DiscResult } = load(
   "../components/PlatformSupportCard.tsx",
   {
     react, "react/jsx-runtime": jsx, "../lib/format": format,
     "../lib/hostCapabilities": { useHostCapabilities: () => ({ isWebUi: true, host: "webui" }) },
   },
-  "\nexport { EMPTY_WORKFLOW, formFromSettings, settingsFromForm, workflowRequest, WorkflowReport, platformErrorTitle, EMPTY_DISC, discRequest, approveDisc, DiscResult };",
+  "\nexport { EMPTY_WORKFLOW, formFromSettings, settingsFromForm, workflowRequest, WorkflowReport, platformError, capabilityNote, EMPTY_DISC, discRequest, approveDisc, DiscResult };",
 );
 const locked = { rawOnly: true, externalToolsEnabled: false };
 const enabled = { rawOnly: false, externalToolsEnabled: false };
@@ -228,12 +228,12 @@ test("only send selected source and action fields; raw-only blocks every decrypt
     action: "decrypt", sourcePath: file.sourcePath, outputDir: file.outputDir,
     confirmOwnedDisc: true, allowDecrypt: true,
   });
-  assert.match(workflowRequest(file, locked, false), /允许 PS3 解密/);
+  assert.match(workflowRequest(file, locked, false), /仅允许原盘备份/);
   assert.match(workflowRequest({ ...file, dkeyPath: "relative.dkey" }, enabled, false), /dkey 文件的完整路径/);
   assert.equal(typeof workflowRequest({ ...directory, action: "decrypt" }, enabled, true), "string");
   for (const action of ["decrypt", "export"]) {
     const keyed = { ...file, action, dkeyPath: "/local.dkey", decryptBeforeExport: action === "export" };
-    assert.match(workflowRequest(keyed, locked, false), /允许 PS3 解密/);
+    assert.match(workflowRequest(keyed, locked, false), /仅允许原盘备份/);
     assert.deepEqual(workflowRequest(keyed, enabled, false), {
       action, sourcePath: file.sourcePath, outputDir: file.outputDir, confirmOwnedDisc: true,
       allowDecrypt: true, dkeyPath: "/local.dkey",
@@ -253,7 +253,7 @@ test("offline matching needs no path, and plain exports ignore hidden key option
   assert.deepEqual(workflowRequest(input, enabled, false), {
     ...plain, decryptBeforeExport: true, confirmOwnedDisc: true, allowDecrypt: true,
   });
-  assert.match(workflowRequest(input, locked, false), /允许 PS3 解密/);
+  assert.match(workflowRequest(input, locked, false), /仅允许原盘备份/);
   assert.deepEqual(workflowRequest({ ...input, source: "directory", sourcePath: "/game" }, locked, true),
     { action: "export", sourcePath: "/game", outputDir: disc.outputDir });
 });
@@ -262,7 +262,7 @@ test("additional key sources are opt-in and excluded from raw and directory requ
   const settings = { ...enabled, keyDir: "/keys" };
   const automatic = { ...disc, action: "decrypt", searchKeyDir: true, useRedump: true };
   assert.match(workflowRequest(automatic, enabled, true), /密钥目录/);
-  assert.match(workflowRequest(automatic, { ...settings, rawOnly: true }, false), /允许 PS3 解密/);
+  assert.match(workflowRequest(automatic, { ...settings, rawOnly: true }, false), /仅允许原盘备份/);
   assert.match(workflowRequest({ ...automatic, dkeyPath: "/file" }, settings, true), /不能同时/);
   const plan = { action: "decrypt", drive: "F", outputDir: disc.outputDir, dkeyDir: "/keys", useRedump: true };
   assert.deepEqual(workflowRequest(automatic, settings, true), plan);
@@ -288,8 +288,38 @@ test("bundled key matching, offline previews and network consent read correctly 
       assert.doesNotMatch(result, /Redump|HTTP|undefined/);
       assert.ok(render({ dryRun: true }).includes(offline));
       assert.match(render({ dryRun: true, useRedump: true }), /HTTP/);
-      assert.match(platformErrorTitle("[PS3_KEY_NOT_FOUND] details"), /dkey|光盘密钥/);
-      assert.match(platformErrorTitle("[PS3_KEY_NETWORK] details"), /Redump/);
+      const missing = platformError("[PS3_KEY_NOT_FOUND] details");
+      assert.match(missing.title, /dkey/);
+      assert.equal(missing.message, "[PS3_KEY_NOT_FOUND]");
+      assert.match(platformError("[PS3_KEY_NETWORK] details").title, /Redump/);
+      assert.match(platformError("[PS3_KEY_LIMIT] details").title, /dkey/);
+      assert.match(platformError("[PS3_KEY_ARCHIVE] details").title, /8 MiB/);
+      assert.ok(platformError("[PS3_DECRYPT_DISABLED] details").title.includes(text.tr("仅允许原盘备份")));
+      for (const detail of ["[PS3_KEY_PROBE] details", "[PS3_DKEY_INVALID] 7 bytes", "[OTHER] failed", "unstructured"]) {
+        assert.equal(platformError(detail).message, detail);
+      }
+    }
+  } finally { chooseLanguage("system"); }
+});
+
+test("capability hints use platform and action IDs across language changes", () => {
+  try {
+    for (const locale of ["en", "ja", "zh-CN"]) {
+      chooseLanguage(locale);
+      const hint = (platform, action) => capabilityNote(platform, action, "fallback");
+      assert.match(hint("ps3", "decrypt"), /dkey/);
+      assert.ok(hint("ps3", "decrypt").includes(text.tr("仅允许原盘备份")));
+      assert.doesNotMatch(hint("ps1", "rawDump"), /DVD/);
+      assert.match(hint("ps2", "rawDump"), /DVD/);
+      assert.equal(hint("unknown", "rawDump"), "fallback");
+      for (const platform of ["ps1", "ps2", "ps3", "saturn", "xbox"]) {
+        for (const action of ["probe", "metadata", "rawDump", "decrypt", "export"]) {
+          const note = hint(platform, action);
+          assert.doesNotMatch(note, /fallback|P0|MVP/);
+          if (locale === "en") assert.doesNotMatch(note, /\p{Script=Han}/u);
+          if (locale === "ja") assert.match(note, /[ぁ-ん]/);
+        }
+      }
     }
   } finally { chooseLanguage("system"); }
 });

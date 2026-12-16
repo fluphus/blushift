@@ -1,6 +1,5 @@
 //! - **只实现解密**：不实现加密命令行/密文伪造；AES 分组用 RustCrypto `aes`（纯 Rust，
-//!   MIT/Apache-2.0）；CBC 链按 `docs/PS3-SUPPORT.md` 的「每扇区独立、IV=扇区号
-//!   大端 16 字节、无 padding」实现。
+//!   MIT/Apache-2.0）。每个扇区独立使用 CBC，IV 为 16 字节大端扇区号，无填充。
 //! - 解析/解密失败只返回稳定错误码，不泄露密钥字节；[`DiscKey`] 在 Drop 时尽力清零。
 
 use std::fmt;
@@ -148,7 +147,7 @@ pub fn load_disc_key(path: &Path) -> Result<DiscKey, KeyFileError> {
         .map_err(|error| KeyFileError::Unreadable(format!("读取文件元数据失败：{error}")))?;
     if !metadata.is_file() {
         return Err(KeyFileError::Unreadable(
-            "路径不是普通文件（请选择用户自备的 .dkey 文件）".to_string(),
+            "请选择普通的 dkey 文件。".to_string(),
         ));
     }
     if metadata.len() > MAX_DKEY_FILE_BYTES {

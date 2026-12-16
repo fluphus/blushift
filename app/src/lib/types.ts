@@ -5185,7 +5185,7 @@ export interface PlatformCatalogEntryDto {
 export interface PlatformSupportSettings {
   /** true = 拒绝解密（安全默认）。 */
   rawOnly: boolean;
-  /** 用户自备 `.dkey` 目录（只保存路径；不读取/复制密钥内容）。 */
+  /** 可选的密钥目录。保存设置只记录路径，任务勾选此目录后才会读取。 */
   keyDir: string | null;
   ps3OutputRoot: string | null;
   /** 允许 PS1 / PS2 备份使用 redumper。PS3 内置解密独立于该开关。 */

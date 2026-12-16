@@ -114,9 +114,9 @@ impl MetadataStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CapabilityState {
-    /// 本版本可用（只读/纯逻辑）。
+    /// 内置支持。
     Available,
-    /// 需要用户自备的外部工具。
+    /// 需要外部工具，可按需安装或指定路径。
     ExternalTool,
     /// 实验性/计划中；不承诺可用。
     Experimental,
@@ -344,7 +344,7 @@ pub trait PlatformAdapter: Send + Sync {
 pub struct PlatformCatalogEntry {
     pub platform: PlatformKind,
     pub label: String,
-    /// `rawOnly`（P0 仅此形态可用）/ `planned`（占位，未实现）。
+    /// `experimental` 或 `planned`，具体功能见 capabilities。
     pub status: String,
     pub capabilities: PlatformCapabilities,
     pub notes: Vec<String>,
@@ -416,10 +416,7 @@ impl PlatformAdapter for UnsupportedPlatformAdapter {
     }
 
     fn capabilities(&self) -> PlatformCapabilities {
-        let unsupported = PlatformCapability::new(
-            CapabilityState::Unsupported,
-            "P0 占位：未实现检测/元数据/抓取；不会访问任何文件或设备。",
-        );
+        let unsupported = PlatformCapability::new(CapabilityState::Unsupported, "暂不支持此平台。");
         PlatformCapabilities {
             probe: unsupported.clone(),
             metadata: unsupported.clone(),
@@ -435,7 +432,7 @@ impl PlatformAdapter for UnsupportedPlatformAdapter {
 
     fn scan(&self, _path: &Path) -> Result<PlatformScan, PlatformError> {
         Err(PlatformError::Unsupported(format!(
-            "{} 平台在 P0 只保留架构占位，未实现扫描。",
+            "暂不支持扫描 {} 光盘。",
             self.kind.label_zh()
         )))
     }
@@ -446,14 +443,11 @@ static PS2_ADAPTER: ps_disc::Adapter = ps_disc::Adapter(PlatformKind::Ps2);
 static PS1_ADAPTER: ps_disc::Adapter = ps_disc::Adapter(PlatformKind::Ps1);
 static SATURN_ADAPTER: UnsupportedPlatformAdapter = UnsupportedPlatformAdapter {
     kind: PlatformKind::Saturn,
-    notes: &["占位：P0 未实现 Saturn 检测/元数据/镜像。"],
+    notes: &["暂不支持识别或备份 Saturn 光盘。"],
 };
 static XBOX_ADAPTER: UnsupportedPlatformAdapter = UnsupportedPlatformAdapter {
     kind: PlatformKind::Xbox,
-    notes: &[
-        "占位：P0 未实现 Xbox（原版）检测/镜像；需先与用户确认代际（原版 Xbox 还是 Xbox 360）。",
-        "Xbox 安全扇区/分层视频分区使原始抓取复杂，MVP 不承诺。",
-    ],
+    notes: &["暂不支持识别或备份 Xbox 光盘。"],
 };
 
 /// 已注册的平台适配器（顺序即扫描优先级）。
@@ -567,7 +561,7 @@ pub struct PlatformSupportConfigDto {
     pub warning: Option<String>,
     /// 沿用原有 IPC 列表格式，仅检查 `keyDir`。
     pub tools: Vec<ToolStatus>,
-    /// 平台能力目录（PS3 + 未来平台占位）。
+    /// 平台能力目录。
     pub platforms: Vec<PlatformCatalogEntry>,
     pub legal_notice: String,
 }
@@ -1502,7 +1496,7 @@ mod tests {
         assert_eq!(
             ps3_entry.capabilities.decrypt.state,
             CapabilityState::Available,
-            "P0 支持用户自备 dkey 的盘级解密"
+            "PS3 支持内置密钥匹配和手动指定 dkey 文件"
         );
         assert_eq!(
             ps3_entry.capabilities.raw_dump.state,

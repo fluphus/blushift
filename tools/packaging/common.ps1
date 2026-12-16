@@ -269,6 +269,17 @@ function Get-ReleaseAppExe {
     return (Get-Item -LiteralPath $paths.AppExe)
 }
 
+# The desktop binary embeds the engine, WebUI and offline reference data.
+# Check the uncompressed PE separately from the 1–30 MiB NSIS installer.
+function Assert-ThinAppBinary {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $null = Assert-PeArchitecture -Path $Path -Expected 'x64' -Description 'Blushift'
+    $size = (Get-Item -LiteralPath $Path).Length
+    if ($size -lt 2MB -or $size -gt 48MB) {
+        throw "thin 主程序体积异常：$(Format-Bytes $size)（预期 2–48 MiB）。"
+    }
+}
+
 function Get-ReleaseHelperExe {
     param([string]$TargetTriple)
     $paths = Get-TauriTargetPaths -TargetTriple $TargetTriple
@@ -853,7 +864,8 @@ function Test-InstallerPayloadContent {
         nsisSha256           = $nsisSha256
         nsisLastWriteUtc     = $nsiTime.ToString('yyyy-MM-ddTHH:mm:ssZ')
         nsisFileInstruction  = $targets.Count
-        helperFileCount      = (@($RequiredTopLevelFiles | ForEach-Object { $topLevelCounts[$_] }) -join ',')
+        helperFileCount      = [string]$topLevelCounts['blushift-drive-helper.exe']
+        topLevelFileCounts   = $topLevelCounts
         payloadFileCount     = $payloadTargets.Count
         payloadDeclaredCount = $PayloadFiles.Count
         forbiddenChecked     = @($ForbiddenFragments)

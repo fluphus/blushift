@@ -25,7 +25,7 @@ Run the following commands from the repository root. The default destination is 
 powershell -NoProfile -File tools/packaging/package-thin.ps1
 ```
 
-The thin build installs Blushift and its source notices. Users can install supported tools from **Components** when needed. Publish the matching source archive beside the installer.
+The installer includes the desktop app, `blushift-cli.exe`, the drive helper and license notices. The separate copy of the desktop executable in the staging directory is for verification. Publish the installer and the matching source archive together. Supported tools can be installed from **Components** as needed.
 
 **Offline installer**
 

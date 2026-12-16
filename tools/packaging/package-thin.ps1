@@ -1,11 +1,10 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    Blushift “thin” 发布包：构建 NSIS per-user 安装包 + 独立 exe，产出到 dist-packages\ 并写 manifest。
+    Blushift 精简安装包：构建当前用户的 NSIS 安装器，并保存主程序副本和校验清单。
 
 .DESCRIPTION
-    thin 包只含 Blushift 本体（不含 mpv / JRE / MakeMKV 等第三方组件）。
-    依赖由应用内「依赖向导」在线下载或导入离线 zip（见 docs/PACKAGING.md、docs/DEPENDENCIES.md）。
+    安装器包含主程序、CLI、光驱助手与许可文件。可选组件见「运行环境」，MakeMKV 需另行安装。
 
     GPL 合规（R101，GPL-3.0-or-later）：
       - 先由 tools/packaging/archive-app-source.ps1 的能力生成构建 commit 的完整对应源码
@@ -17,10 +16,10 @@
     默认执行完整的 `npm run tauri build`（beforeBuildCommand = 构建 helper + 前端；cargo release；
     NSIS 打包）。默认未签名——签名钩子见 tools/packaging/sign-tool-hook.ps1。
 
-    产物校验（R50 审查报告 Major 5/3）：
-      - 安装包必须包含且仅包含一次 UAC helper（Tauri 自动随包的所有 bin）；
+    产物校验：
+      - 安装包必须各包含一份 CLI 和 UAC helper；
       - 不得含离线 payload（data\deps）与 .gitkeep（防止把 offline 安装包错标为 thin）；
-      - 体积合理性检查（thin 安装包约 3 MB 级；> 30 MB 视为变体错贴）；
+      - 分别检查压缩后的安装器和未压缩的 x64 主程序；
       - 实测 Authenticode 签名状态写入 manifest（-ConfigPath 签名配置有效时 signed=true）；
       - 把本次构建的 installer.nsi 复制到 dist-packages 作为校验证据（供 verify-artifacts 使用，
         避免共用 target\release\nsis\x64\installer.nsi 被后续构建覆盖导致误判）。
@@ -141,7 +140,7 @@ try {
     # ------------------------------------------------------------------
     # 安装包内容校验（不运行安装器；证据脚本随产物落地）
     # ------------------------------------------------------------------
-    Write-Section '校验安装包内容（thin：无 data\deps / 单份 helper / 无 .gitkeep）'
+    Write-Section '校验安装包内容（thin：无 data\deps / 单份 CLI 和 helper / 无 .gitkeep）'
     $paths = Get-TauriTargetPaths
     $evidence = Copy-InstallerEvidence -NsisScriptPath $paths.NsisScriptPath `
         -OutDir $out -BaseName "blushift-thin_${version}_${stamp}"
@@ -149,7 +148,7 @@ try {
     $contents = Test-InstallerPayloadContent -InstallerPath $installerCopy `
         -NsisScriptPath (Join-Path $out $evidence.file) `
         -PayloadFiles @() `
-        -RequiredTopLevelFiles @('blushift-drive-helper.exe') `
+        -RequiredTopLevelFiles @('blushift-drive-helper.exe', 'blushift-cli.exe') `
         -RequiredPayloadPaths @() `
         -PayloadPrefix 'data/deps' `
         -ExtraExpectedTargets @('data/source/LICENSE', 'data/source/NOTICE', 'data/source/GPL-SOURCE-OFFER.txt') `
@@ -186,10 +185,7 @@ try {
     if ($installerBytes -lt 1MB) {
         throw "thin 安装包体积异常偏小：$(Format-Bytes $installerBytes)（< 1 MB），安装包可能未正确生成。"
     }
-    $appExeBytes = [long](Get-Item -LiteralPath (Join-Path $out $artifacts[1].file)).Length
-    if ($appExeBytes -lt 2MB -or $appExeBytes -gt 40MB) {
-        throw "thin 主程序体积异常：$(Format-Bytes $appExeBytes)（预期 2~40 MB）。"
-    }
+    Assert-ThinAppBinary -Path (Join-Path $out $artifacts[1].file)
 
     # ------------------------------------------------------------------
     # 签名（实测；不硬编码 signed）
@@ -218,7 +214,7 @@ try {
 
     $manifest = New-Manifest -Variant 'thin' -Version $version -Stamp $stamp `
         -BuildCommand $buildCommand -Artifacts $artifacts -StartedAtUtc $startedUtc.ToString('yyyy-MM-ddTHH:mm:ssZ') -Extra @{
-        description       = '仅应用本体；mpv / JRE 由依赖向导在线安装或离线 zip 导入（单 exe 无 UAC helper，驱动模式不可用，见 docs/PACKAGING.md）'
+        description       = '安装器包含主程序、CLI、光驱助手与许可文件。单独的主程序副本仅用于校验。'
         skippedBuild      = [bool]$SkipBuild
         signed            = $signed
         signature         = [ordered]@{

@@ -799,7 +799,11 @@ try {
                 if (-not (Test-Path -LiteralPath $artifactPath -PathType Leaf)) { continue }
                 $len = (Get-Item -LiteralPath $artifactPath).Length
                 if ($artifactName -like '*-setup.exe' -and ($len -gt 30MB -or $len -lt 1MB)) {
-                    Add-Failure "thin 安装包体积异常：$artifactName = $(Format-Bytes $len)（预期约 3 MB 级）"
+                    Add-Failure "thin 安装包体积异常：$artifactName = $(Format-Bytes $len)（预期 1–30 MiB）"
+                }
+                elseif ($artifactName -like '*_x64.exe') {
+                    try { Assert-ThinAppBinary -Path $artifactPath }
+                    catch { Add-Failure "$artifactName 校验失败：$($_.Exception.Message)" }
                 }
             }
             # R101：thin 安装器必须内嵌 GPL 许可/源码声明（data/source），且不得内嵌源码归档。
@@ -812,7 +816,7 @@ try {
                     $thinContents = Test-InstallerPayloadContent -InstallerPath (Join-Path $out $thinInstaller[0]) `
                         -NsisScriptPath (Join-Path $out $nsisFile) `
                         -PayloadFiles @() `
-                        -RequiredTopLevelFiles @('blushift-drive-helper.exe') `
+                        -RequiredTopLevelFiles @('blushift-drive-helper.exe', 'blushift-cli.exe') `
                         -ExtraExpectedTargets @('data/source/LICENSE', 'data/source/NOTICE', 'data/source/GPL-SOURCE-OFFER.txt') `
                         -PayloadPrefix 'data/deps' `
                         -SevenZipPath $sevenZipFull `

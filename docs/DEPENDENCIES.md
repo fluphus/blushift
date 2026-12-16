@@ -31,6 +31,7 @@ Blushift does not distribute MakeMKV, its registration data, libmmbd or KEYDB. W
 
 - TMDB, Bangumi and music metadata services receive search queries or disc identifiers when you use their lookup features. Check each provider's terms before redistributing metadata or artwork.
 - AccurateRip can provide drive offsets and verification results. CTDB verification and repair use network services. Review the options before starting a rip and retain original output when attempting repairs.
+- PS3 disc matching uses the [bundled snapshot](../crates/blushift-engine/data/PS3-DISC-KEYS.md) offline. An optional per-run Redump download uses plain HTTP only after an offline miss. The disc ID stays on the host.
 - Local OCR processes images on the host. An explicit [AI request](CHAPTER-OCR.md#webui) sends the current image and chapter count to the configured endpoint. Protect `webui-settings.json`, the browser profile and credential storage. Do not share API keys, disc keys, detailed logs or unredacted drive reports.
 
 ## Licensing and redistribution
@@ -46,6 +47,6 @@ Blushift uses [GPL-3.0-or-later](../LICENSE). [NOTICE](../NOTICE) records third-
 | FLAC | The FLAC and metaflac tools use GPL-2.0-or-later. The separate libFLAC library uses BSD-3-Clause. |
 | MKVToolNix | GPL-2.0-only. Include notices for any additional libraries if redistributing a package. |
 | redumper | GPL-3.0. The pinned source and license are linked in the lock file. |
-| Reference data | The [EAC calibration data](../crates/blushift-engine/data/EAC-REFERENCE-DISCS.README.md) and AccurateRip's drive offset data have separate provenance. Check redistribution rights before publication. |
+| Reference data | [EAC calibration data](../crates/blushift-engine/data/EAC-REFERENCE-DISCS.README.md) is included with permission. AccurateRip offsets and the Redump snapshot have their own terms. See [NOTICE](../NOTICE). |
 
 For binary distributions, follow the [packaging guide](PACKAGING.md). Include the corresponding sources for every covered component, its build scripts and required license texts. A link to an upstream homepage does not supply those materials.

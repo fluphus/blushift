@@ -35,6 +35,8 @@ pub struct Request {
     #[serde(default)]
     pub use_redump: bool,
     #[serde(default)]
+    pub decrypt_before_export: bool,
+    #[serde(default)]
     pub allow_decrypt: bool,
 }
 
@@ -125,7 +127,15 @@ fn check_destination(request: &Request) -> Result<(), String> {
 
 impl Request {
     pub(super) fn requires_decryption(&self) -> bool {
-        self.dkey_path.is_some() || self.dkey_dir.is_some() || self.use_redump
+        self.action == Action::Decrypt
+            || self.decrypt_before_export
+            || self.dkey_path.is_some()
+            || self.dkey_dir.is_some()
+            || self.use_redump
+    }
+
+    fn looks_up_key(&self) -> bool {
+        self.requires_decryption() && self.dkey_path.is_none()
     }
 
     fn validate(&self, dry_run: bool) -> Result<(), String> {
@@ -144,12 +154,14 @@ impl Request {
             return Err(invalid("指定 dkeyPath 时不能同时请求自动匹配"));
         }
         let decrypts = self.requires_decryption();
-        if (decrypts && self.action == Action::Raw)
-            || (!decrypts && (self.action == Action::Decrypt || self.allow_decrypt))
-        {
-            return Err(invalid(
-                "raw 不接受密钥，decrypt 和 allowDecrypt 需要盘密钥来源",
-            ));
+        if self.decrypt_before_export && self.action != Action::Export {
+            return Err(invalid("decryptBeforeExport 仅适用于 export"));
+        }
+        if decrypts && self.action == Action::Raw {
+            return Err(invalid("raw 不接受密钥或解密选项"));
+        }
+        if !decrypts && self.allow_decrypt {
+            return Err(invalid("仅在请求解密时可设置 allowDecrypt"));
         }
         if let Some(path) = &self.source_path {
             validate_source_path(path)?;
@@ -182,7 +194,7 @@ impl Request {
         if self.drive.is_some() {
             stages.push("raw");
         }
-        if self.dkey_dir.is_some() || self.use_redump {
+        if self.looks_up_key() {
             stages.push("keyLookup");
         }
         if self.requires_decryption() {
@@ -335,7 +347,7 @@ pub fn run(
                 .clone()
                 .ok_or_else(|| invalid("缺少来源"))?
         };
-        let key = if request.dkey_dir.is_some() || request.use_redump {
+        let key = if request.looks_up_key() {
             progress("keyLookup", 0, 1);
             let (matched, provider) = ps3_keys::resolve(
                 &source,

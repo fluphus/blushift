@@ -88,7 +88,9 @@ fn source_and_decryption_options_are_checked_before_access() {
         json!({"action":"raw"}),
         json!({"drive":"G"}),
         json!({"waitForDiscSeconds":10}),
-        json!({"action":"decrypt"}),
+        json!({"action":"decrypt","decryptBeforeExport":true}),
+        json!({"action":"decrypt","sourcePath":temp.path()}),
+        json!({"sourcePath":temp.path(),"decryptBeforeExport":true}),
         json!({"allowDecrypt":true}),
         json!({"dkeyDir":"relative"}),
         json!({"dkeyPath":"relative"}),
@@ -245,6 +247,13 @@ fn drive_preview_plans_only_backup_stages_without_authorizing_key_lookup() {
         })
     );
     request["action"] = json!("decrypt");
+    let offline = execute(request.clone(), true).unwrap();
+    assert_eq!(offline["useRedump"], false);
+    assert_eq!(
+        offline["stages"],
+        json!(["wait", "probe", "raw", "keyLookup", "decrypt"])
+    );
+    assert!(offline.get("keySource").is_none());
     request["useRedump"] = json!(true);
     let result = execute(request.clone(), true).unwrap();
     assert_eq!(

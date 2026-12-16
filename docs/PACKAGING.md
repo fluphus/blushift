@@ -44,7 +44,8 @@ powershell -NoProfile -File tools/packaging/package-offline.ps1 `
 
 - The mpv directory must contain the Windows x64 program and its BD-J JARs. The JRE directory must contain `bin\server\jvm.dll`. Use the original FLAC ZIP.
 - The [AccurateRip drive offsets snapshot](https://www.accuraterip.com/accuraterip/DriveOffsets.bin) must match the format and record count expected by [the script](../tools/packaging/package-offline.ps1). Review any upstream changes before updating that expectation.
-- The installer stages the tools, license texts and application sources under `data\deps`. MakeMKV, LibMMBD, KEYDB, registration data and disc keys are excluded. MKVToolNix and redumper are separate on-demand installations.
+- The installer stages the tools, license texts and application sources under `data\deps`. MakeMKV, LibMMBD, KEYDB, registration data and personal key files are excluded. MKVToolNix and redumper are separate on-demand installations.
+- The desktop app and CLI compile the [PS3 disc key snapshot](../crates/blushift-engine/data/PS3-DISC-KEYS.md) into the executable. The source archive must contain the same snapshot. No separate runtime file is required.
 - `-StageOnly` prepares the payload without building an installer. Protect the staged files just as you would the final package.
 
 ## Generate corresponding source

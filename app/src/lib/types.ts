@@ -5304,6 +5304,7 @@ export type Ps3WorkflowRequest = {
       dkeyPath?: string;
       dkeyDir?: string;
       useRedump?: boolean;
+      decryptBeforeExport?: boolean;
       allowDecrypt?: boolean;
     })
 );
@@ -5315,7 +5316,7 @@ export interface Ps3WorkflowReportDto {
   titleId: string | null;
   appVersion: string | null;
   useRedump: boolean;
-  keySource?: "file" | "local" | "redump";
+  keySource?: "file" | "local" | "bundled" | "redump";
   stages: string[];
   raw?: { sizeBytes: number; sha256: string; titleId: string | null } | null;
   decrypted?: Ps3DecryptReportDto | null;

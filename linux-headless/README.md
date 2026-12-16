@@ -61,8 +61,10 @@ tools | paths | capabilities | schema [--json]
   Use `ps install-redumper --offline PATH` for the pinned ZIP.
 - For [PS3](../docs/PS3-WORKFLOW.md), use `ps3 probe` or `ps3 run` with `raw`, `decrypt` or `export`.
   Choose a drive or a local source, not both. Only a drive can produce a raw backup.
-  Real runs require `confirmOwnedDisc: true`; disc decryption also requires `allowDecrypt: true`
-  and a key source. `useRedump` opts into an HTTP download and defaults to false.
+  Real runs require `confirmOwnedDisc: true`. Decryption also requires `allowDecrypt: true`.
+  `decrypt` matches keys offline using the built-in database. For encrypted sources, set
+  `decryptBeforeExport: true` on `export`. Set `dkeyPath` to use only one local file.
+  `useRedump` permits an HTTP download after an offline miss and defaults to false.
 - See `schema --json` → `input_schemas.ps_run_request` and `input_schemas.ps3_run_request`.
   A drive dry run does not read the disc. Use a new absolute output directory for each run.
 - For a single physical drive use `disc` (video) or `cd` (audio), not a daemon scan.

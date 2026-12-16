@@ -40,9 +40,8 @@ pub const SETTINGS_FILE_NAME: &str = "platform-support-settings.json";
 const MAX_PATH_CHARS: usize = 2048;
 
 /// `platform_support_config_get/set` 原样回传，UI 必须展示。
-pub const LEGAL_NOTICE: &str = "仅限自有光盘的个人备份。PS1/PS2 使用经批准的 redumper 备份。\
-PS3 可指定本地 dkey 或授权自动匹配；仅在明确启用时通过 HTTP 获取 Redump 公开整库，不上传盘号。\
-不内置密钥，不将密钥内容写入磁盘、日志或归档，不分发游戏文件。请先确认当地法律和授权允许相应操作。";
+pub const LEGAL_NOTICE: &str =
+    "仅限自有光盘的个人备份，请遵守当地法律和授权条款。密钥不会写入日志或备份。";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 平台 / 能力 / 证据等纯数据模型（可无盘单测；serde camelCase 直接作为 IPC DTO）
@@ -375,12 +374,11 @@ impl PlatformAdapter for Ps3Adapter {
             ),
             decrypt: PlatformCapability::new(
                 CapabilityState::Available,
-                "可指定 dkey 文件或自动在本机匹配。读取公开库需单独允许明文 HTTP；桌面解密还须关闭 raw-only 并逐次确认。",
+                "解密时默认使用内置密钥库离线匹配，也可指定 dkey 文件。桌面解密须关闭「仅允许原盘备份」。",
             ),
             export: PlatformCapability::new(
                 CapabilityState::Available,
-                "解密 ISO（UDF 或 ISO9660）或已解密游戏目录 → 输出目录复制 PS3_GAME 树 + PS3_DISC.SFB，\
-                 保留原始 EBOOT。",
+                "从可读 ISO 或游戏目录导出 PS3_GAME 和已有的 PS3_DISC.SFB，保留原始 EBOOT。",
             ),
         }
     }
@@ -392,7 +390,7 @@ impl PlatformAdapter for Ps3Adapter {
     fn notes(&self) -> Vec<String> {
         vec![
             "可指定单光驱等待首次插盘。原始备份不调用视频抓取工具，也不弹盘。".to_string(),
-            "自动匹配优先使用本地密钥。可选的 Redump 整库仅在内存中处理；不上传盘号，不记录密钥内容。"
+            "先查所选本地目录，再查内置密钥库。仅在本次允许且离线未命中时通过明文 HTTP 获取 Redump 整库，不上传盘号。"
                 .to_string(),
             "盘级解密不会更改游戏主程序的 SELF 封装。".to_string(),
         ]
@@ -698,6 +696,7 @@ pub(crate) fn local_path_syntax(path: &Path) -> bool {
     true
 }
 
+#[cfg(windows)]
 fn windows_device_name(upper: &str) -> bool {
     let stem = upper.split('.').next().unwrap_or_default().trim_end();
     matches!(
@@ -849,13 +848,13 @@ fn save_settings_locked(path: &Path, settings: &PlatformSupportSettings) -> Resu
 fn key_dir_status(path: Option<&str>) -> ToolStatus {
     let mut status = ToolStatus {
         id: "keyDir".to_string(),
-        label: "PS3 光盘 key 目录（用户自备 .dkey）".to_string(),
+        label: "PS3 本地密钥目录（可选）".to_string(),
         kind: "directory".to_string(),
         configured_path: path.map(str::to_string),
         exists: false,
         kind_matches: false,
         status: "notConfigured".to_string(),
-        note: "未配置。保存路径不会读取密钥；仅在单盘任务选择本地自动匹配时查找。".to_string(),
+        note: "不设置目录也能使用内置密钥库。".to_string(),
     };
     let Some(path) = path else {
         return status;
@@ -865,18 +864,16 @@ fn key_dir_status(path: Option<&str>) -> ToolStatus {
             status.exists = true;
             status.kind_matches = true;
             status.status = "detected".to_string();
-            status.note =
-                "已保存路径。单盘任务可在此目录内匹配 .dkey、.key 或最新的 Sony Disc Keys ZIP。"
-                    .to_string();
+            status.note = "选择此目录后，会先查找本地密钥，再查内置库。".to_string();
         }
         Ok(_) => {
             status.exists = true;
             status.status = "invalidKind".to_string();
-            status.note = "路径存在但不是目录；请选择存放用户自备 .dkey 的目录。".to_string();
+            status.note = "请选择文件夹，或留空使用内置库。".to_string();
         }
         Err(error) => {
             status.status = "missing".to_string();
-            status.note = format!("目录不存在或不可访问：{error}。请修正路径或取消本地自动匹配。");
+            status.note = format!("无法访问该目录：{error}。请检查路径，或直接使用内置库。");
         }
     }
     status
@@ -1133,7 +1130,7 @@ pub fn ps3_workflow_run(
         && request.requires_decryption()
         && load_settings(&ProbeEnv::from_process()).settings.raw_only
     {
-        return Err("[PS3_DECRYPT_DISABLED] 请先关闭 raw-only 并保存设置".into());
+        return Err("[PS3_DECRYPT_DISABLED] 请先在设置中关闭「仅允许原盘备份」并保存。".into());
     }
     run_platform_workflow(runtime, &task_id, |cancel, progress| {
         ps3_workflow::run(request, dry_run, cancel, progress)
@@ -1211,14 +1208,10 @@ fn run_platform_workflow(
     })
 }
 
-/// 解密 PS3 raw ISO 并校验 `PS3_GAME/PARAM.SFO`（用户自备 dkey；可取消/进度）。
+/// 解密 PS3 raw ISO 并校验 `PS3_GAME/PARAM.SFO`（密钥路径留空时只查内置库）。
 ///
-/// 前置：`confirmOwnedDisc=true`；设置里 `rawOnly=false`（安全默认开启）；输入为相对/绝对路径
-/// 中合法的 PS3 ISO；输出目录已存在；同名输出不存在。
-///
-/// reject：`[PS3_LEGAL_CONFIRM_REQUIRED]` / `[PS3_DECRYPT_DISABLED]` / `[PLATFORM_INVALID]` /
-/// `[PS3_DKEY_INVALID]` / `[PS3_PROBE_NOT_PS3]` / `[PS3_DECRYPT_VERIFY_FAILED]` /
-/// `[PS3_DECRYPT_CANCELLED]` / `[PLATFORM_BUSY]`。密钥内容绝不记录/回传。
+/// 需要 `confirmOwnedDisc=true` 和 `rawOnly=false`。输入 ISO 与已有输出目录使用本机绝对路径。
+/// 不覆盖同名输出，不记录或回传密钥内容。
 pub fn ps3_decrypt_iso(
     runtime: &Arc<EngineRuntime>,
     task_id: String,
@@ -1232,13 +1225,13 @@ pub fn ps3_decrypt_iso(
     }
     if load_settings(&ProbeEnv::from_process()).settings.raw_only {
         return Err(
-            "[PS3_DECRYPT_DISABLED] 当前为 raw-only（安全默认）：不进行解密。若你确认仅处理自有盘的个人备份，\
-             请先在设置中关闭「仅允许原盘备份」并保存。"
-                .to_string(),
+            "[PS3_DECRYPT_DISABLED] 请先在设置中关闭「仅允许原盘备份」并保存。".to_string(),
         );
     }
     let input = validate_absolute_path(&input_path, "输入 ISO ", false)?;
-    let key_path = validate_absolute_path(&key_path, "dkey 文件", false)?;
+    let key_path = (!key_path.trim().is_empty())
+        .then(|| validate_absolute_path(&key_path, "dkey 文件", false))
+        .transpose()?;
     let output_dir = validate_absolute_path(&output_dir, "输出目录", true)?;
     let output = decrypted_output_path(&input, &output_dir);
 
@@ -1252,9 +1245,12 @@ pub fn ps3_decrypt_iso(
             0.0,
             0,
             0,
-            "正在读取并校验 dkey 文件…".to_string(),
+            "正在匹配并验证光盘密钥…".to_string(),
         );
-        let key = crypto::load_disc_key(&key_path).map_err(|error| error.to_user_message())?;
+        let key = match key_path {
+            Some(path) => crypto::load_disc_key(&path).map_err(|error| error.to_user_message())?,
+            None => ps3_keys::resolve(&input, None, false, cancel.flag())?.0,
+        };
         let mut last_fraction = -1.0f64;
         let mut progress = |progress: ps3_decrypt::DecryptProgress| {
             let fraction = if progress.total_bytes > 0 {

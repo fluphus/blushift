@@ -694,9 +694,10 @@ pub(super) fn input_schema() -> Value {
         "waitForDiscSeconds": { "type": "integer", "minimum": 1, "maximum": 4294967295u64 },
         "expectedTitleId": { "type": "string" },
         "confirmOwnedDisc": { "type": "boolean", "default": false },
-        "dkeyPath": { "type": "string", "description": "自有密钥文件的绝对路径，不接受内联密钥。" },
-        "dkeyDir": { "type": "string", "description": "自动匹配本地目录内的 .dkey、.key 和最新的 Sony Disc Keys ZIP。仅接受绝对路径。" },
-        "useRedump": { "type": "boolean", "default": false, "description": "允许在本地未命中时通过明文 HTTP 获取 Redump 整库。仅在本机验证，不上传盘号，不保存下载内容。" },
+        "dkeyPath": { "type": "string", "description": "仅使用指定的本地密钥文件，跳过自动匹配。须为绝对路径，不接受内联密钥。" },
+        "dkeyDir": { "type": "string", "description": "先查本地目录内的 .dkey、.key 和最新的 Sony Disc Keys ZIP，再查内置库。仅接受绝对路径。" },
+        "useRedump": { "type": "boolean", "default": false, "description": "仅在本地目录及内置库均未命中时，允许通过明文 HTTP 获取 Redump 整库。仅在本机验证，不上传盘号，不保存下载内容。" },
+        "decryptBeforeExport": { "type": "boolean", "default": false, "description": "导出前先解密光驱或 ISO，默认离线匹配。指定密钥来源的旧版 export 请求仍会先解密。" },
         "allowDecrypt": { "type": "boolean", "default": false },
     });
     json!({
@@ -705,17 +706,18 @@ pub(super) fn input_schema() -> Value {
         "additionalProperties": false,
         "required": ["action", "outputDir"],
         "oneOf": [{ "required": ["drive"] }, { "required": ["sourcePath"] }],
-        "description": "action 为 raw（仅 drive）、decrypt（光驱或 ISO）或 export。outputDir 必须是尚不存在的绝对目录。drive 与 sourcePath 二选一，仅 drive 可设置 waitForDiscSeconds。\n实际执行须 confirmOwnedDisc=true。盘层解密须指定 dkeyPath 或自动查找来源（dkeyDir、useRedump=true，可同时启用），实跑还须 allowDecrypt=true。目录源只支持 export，不接受盘密钥。预演不访问光驱、密钥或网络，不写输出。",
+        "description": "action 为 raw（仅 drive）、decrypt（光驱或 ISO）或 export。outputDir 必须是尚不存在的绝对目录。drive 与 sourcePath 二选一，仅 drive 可设置 waitForDiscSeconds。\n实际执行须 confirmOwnedDisc=true。decrypt 默认使用内置密钥库离线匹配。export 指定 decryptBeforeExport=true 或密钥来源时先解密。解密实跑另须 allowDecrypt=true。目录源只支持明文导出。预演不访问光驱、密钥或网络，不写输出。",
         "properties": properties,
         "allOf": [
             { "if": { "properties": { "action": { "const": "raw" } } }, "then": { "required": ["drive"], "not": { "anyOf": [{"required": ["dkeyPath"]}, {"required": ["dkeyDir"]}] }, "properties": {"useRedump": {"const": false}, "allowDecrypt": {"const": false}} } },
-            { "if": { "anyOf": [{"properties": { "action": { "const": "decrypt" } }}, {"required": ["allowDecrypt"], "properties": {"allowDecrypt": {"const": true}}}] }, "then": { "anyOf": [{"required": ["dkeyPath"]}, {"required": ["dkeyDir"]}, {"required": ["useRedump"], "properties": {"useRedump": {"const": true}}}] } },
+            { "if": { "required": ["decryptBeforeExport"], "properties": {"decryptBeforeExport": {"const": true}} }, "then": { "properties": {"action": {"const": "export"}} } },
+            { "if": { "required": ["allowDecrypt"], "properties": {"allowDecrypt": {"const": true}, "action": {"const": "export"}} }, "then": { "anyOf": [{"required": ["decryptBeforeExport"], "properties": {"decryptBeforeExport": {"const": true}}}, {"required": ["dkeyPath"]}, {"required": ["dkeyDir"]}, {"required": ["useRedump"], "properties": {"useRedump": {"const": true}}}] } },
             { "if": { "required": ["dkeyPath"] }, "then": { "not": { "required": ["dkeyDir"] }, "properties": {"useRedump": {"const": false}} } },
             { "if": { "required": ["waitForDiscSeconds"] }, "then": { "required": ["drive"] } },
         ],
         "examples": [
             {"action": "raw", "drive": drive, "outputDir": output},
-            {"action": "decrypt", "drive": drive, "outputDir": output, "useRedump": true},
+            {"action": "decrypt", "drive": drive, "outputDir": output},
             {"action": "export", "drive": drive, "outputDir": output}
         ],
     })

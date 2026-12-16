@@ -2173,20 +2173,18 @@ export interface Ps3DecryptRequest {
   inputPath: string;
   /** 输出目录（已存在）；后端写 `<input>.dec.iso`。 */
   outputDir: string;
-  /** 用户自备 `.dkey` 文件的绝对路径（内容不会回传/记录）。 */
+  /** 留空使用内置密钥库；填写绝对路径时只使用指定文件。 */
   keyPath: string;
   /** 必须为 true：确认自有盘个人备份 + 自行承担法律风险。 */
   confirmOwnedDisc: boolean;
 }
 
 /**
- * 解密 PS3 raw ISO 并校验 `PS3_GAME/PARAM.SFO`（用户自备 dkey；可取消/进度）。
+ * 解密 PS3 raw ISO 并校验 `PS3_GAME/PARAM.SFO`（仅离线匹配；可取消/进度）。
  *
  * 前置：`confirmOwnedDisc=true`；设置中 `rawOnly=false`；同名输出不存在；
  * 进度通过 {@link PLATFORM_PROGRESS_EVENT} 推送。失败/取消会删除未完成半成品。
- * reject 码：`[PS3_LEGAL_CONFIRM_REQUIRED]` / `[PS3_DECRYPT_DISABLED]` / `[PS3_DKEY_INVALID]` /
- * `[PS3_PROBE_NOT_PS3]` / `[PS3_DECRYPT_VERIFY_FAILED]` / `[PS3_DECRYPT_CANCELLED]` /
- * `[PLATFORM_BUSY]`。密钥内容绝不写入日志或返回值。
+ * 自动匹配失败会返回 PS3_KEY_PROBE 或 PS3_KEY_NOT_FOUND。密钥内容不写入日志或返回值。
  */
 export function ps3DecryptIso(
   request: Ps3DecryptRequest,

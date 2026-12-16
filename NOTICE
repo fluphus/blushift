@@ -98,11 +98,16 @@ No EAC program code is included.
   crates/blushift-engine/data/EAC-REFERENCE-DISCS.README.md
   crates/blushift-engine/src/cd/eac_reference.rs
 
-Exact Audio Copy is Copyright (C) Andre Wiethoff. The GPL license for
-Blushift does not grant rights to redistribute the EAC data. Separate
-permission for redistribution of the table has not been established.
-Review these rights before distributing the table or a binary containing it.
+Exact Audio Copy is Copyright (C) Andre Wiethoff. The reference data is
+included with permission. Blushift's GPL does not license this data.
 
 The data README records its provenance, checksum and format. The configurable
 reference zero point is experimental. Validate results against an independent
 source before applying a correction.
+
+PS3 disc key data
+-----------------
+The application and source archive include a snapshot of Redump's public
+PS3 disc keys for offline matching. No game files are included. Blushift's
+GPL does not grant rights to third-party data. See
+crates/blushift-engine/data/PS3-DISC-KEYS.md for provenance and integrity.

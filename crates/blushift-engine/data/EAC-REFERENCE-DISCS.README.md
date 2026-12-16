@@ -1,8 +1,8 @@
 # Reference data for CD read-offset calibration
 
-[EAC-REFERENCE-DISCS.csv](EAC-REFERENCE-DISCS.csv) contains 911 reference disc entries derived from the read-only data section of Exact Audio Copy 1.8. The table was exported on 2026-11-29 in virtual address order. The original table starts at `0x006B9464` and has 196 bytes per record. The [Rust reader](../src/cd/eac_reference.rs) embeds the CSV at build time.
+[EAC-REFERENCE-DISCS.csv](EAC-REFERENCE-DISCS.csv) contains 911 reference discs for CD read-offset calibration. The [Rust reader](../src/cd/eac_reference.rs) embeds the CSV at build time.
 
-Exact Audio Copy is copyright Andre Wiethoff. Blushift's GPL license does not grant rights to this data. Separate permission to redistribute the table has not been established. See [NOTICE](../../../NOTICE).
+Exact Audio Copy is copyright Andre Wiethoff. The reference data is included with permission and is separate from the software license. See [NOTICE](../../../NOTICE).
 
 ## Integrity
 

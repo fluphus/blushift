@@ -8,6 +8,7 @@
 *.nsh text eol=crlf
 
 # Binary assets.
+*.bin binary
 *.png binary
 *.ico binary
 *.icns binary

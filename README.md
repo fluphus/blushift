@@ -4,6 +4,8 @@
 
 Blushift plays Blu-rays, UHD Blu-rays and DVDs, saves video to MKV, and rips audio CDs to FLAC. Use the desktop app on Windows or Linux, or connect to a Linux machine with an optical drive from your browser. A command-line interface is available for automation.
 
+[Download Blushift for Windows or Linux](https://github.com/fluphus/blushift/releases/latest)
+
 ## Start with a disc
 
 Select the drive in the sidebar. Blushift checks for a disc at startup and when you insert one. You can inspect the drive and firmware even with an empty tray. When several drives are working, the sidebar shows the speed and progress of each job.
@@ -14,7 +16,7 @@ Select the drive in the sidebar. Blushift checks for a disc at startup and when 
 | Two episodes in one title | Save the video, then open **Lossless Split**. Check the chapter boundary between episodes. For episodes 5 and 6, start at 5 and review both matches before writing metadata. |
 | A concert | Keep the full performance in one file. Open **Chapter / Track Naming** to paste the set list or read names from a menu image. Reordering names leaves the chapter times intact. |
 | Audio CD | Check the drive’s read offset before the first rip. Calibrate it or enter a known value, then choose a single FLAC with a CUE sheet or separate tracks. |
-| PlayStation game | Use the [PS1 / PS2](docs/PS-DISC-WORKFLOW.md) or [PS3](docs/PS3-WORKFLOW.md) backup tools on the desktop or CLI. |
+| PlayStation game | Back up [PS1 / PS2](docs/PS-DISC-WORKFLOW.md) or [PS3](docs/PS3-WORKFLOW.md) discs on the desktop or CLI. PS3 decryption checks the built-in key database offline by default. |
 
 Open **Components** to check installed tools. Blushift can install MKVToolNix when you need it or use your existing copy. Video extraction requires a separate [MakeMKV](https://www.makemkv.com/) installation. Drive, firmware and disc compatibility vary, especially for UHD.
 

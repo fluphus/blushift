@@ -8,6 +8,8 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 const REDUMP: &str = "http://redump.org/keys/ps3/";
+// Fixed-size records, no filenames or title IDs. The disc itself verifies each match.
+const BUNDLED: &[u8; 4220 * 16] = include_bytes!("../../data/ps3-disc-keys.bin");
 const MAX_ARCHIVE: u64 = 8 * 1024 * 1024;
 const MAX_CANDIDATES: usize = 20_000;
 const INVALID: &str = "[PS3_KEY_ARCHIVE] 无法读取 Redump 密钥 ZIP 或超过安全上限";
@@ -58,6 +60,17 @@ struct Search<'task> {
 }
 
 impl Search<'_> {
+    fn bundled(&self) -> Result<Option<DiscKey>, String> {
+        for &bytes in BUNDLED.as_chunks::<16>().0 {
+            check_cancel(self.cancel)?;
+            let key = DiscKey::from_raw(bytes);
+            if self.probe.matches(&key) {
+                return Ok(Some(key));
+            }
+        }
+        Ok(None)
+    }
+
     fn candidate(&mut self, input: impl Read) -> Result<Option<DiscKey>, String> {
         self.remaining = self.remaining.checked_sub(1).ok_or(LIMIT)?;
         let bytes = read_bounded(input, MAX_DKEY_FILE_BYTES, self.cancel)?;
@@ -162,6 +175,9 @@ fn resolve_with(
     {
         return Ok((key, "local"));
     }
+    if let Some(key) = search.bundled()? {
+        return Ok((key, "bundled"));
+    }
     if use_redump {
         check_cancel(cancel)?;
         search.remaining = MAX_CANDIDATES;
@@ -169,7 +185,7 @@ fn resolve_with(
             return Ok((key, "redump"));
         }
     }
-    Err("[PS3_KEY_NOT_FOUND] 没有密钥通过本盘加密文件头验证；请检查版本或手动指定 dkey".into())
+    Err("[PS3_KEY_NOT_FOUND] 未找到匹配的密钥，请核对版本或指定 dkey 文件。".into())
 }
 
 #[cfg(test)]
@@ -177,6 +193,97 @@ mod tests {
     use super::super::{test_fixtures::build_synthetic_ps3_udf_iso, test_support::TempDir};
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn bundled_snapshot_is_complete_and_sorted_without_duplicates() {
+        let (keys, tail) = BUNDLED.as_chunks::<16>();
+        assert!(tail.is_empty());
+        assert!(keys.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(
+            crate::deps::downloader::sha256_bytes(BUNDLED),
+            "57da4b6433f6e83510ebcd47c2b0b32a9178a251761af89e182b65f4926f2dc4"
+        );
+    }
+
+    #[test]
+    fn bundled_match_is_offline_and_export_still_requires_permission() {
+        use super::super::{crypto, ps3_workflow, test_fixtures};
+        use crate::deps::CancelToken;
+        use serde_json::json;
+        use std::sync::Arc;
+
+        let temp = TempDir::new("ps3-offline");
+        let source = temp.path().join("fixture.iso");
+        let output = temp.path().join("out");
+        let fixture = build_synthetic_ps3_udf_iso();
+        let mut image = fixture.plain.clone();
+        // Exercise the entire table against synthetic data, without a separate key file.
+        let last = BUNDLED.as_chunks::<16>().0.last().unwrap();
+        for sector in test_fixtures::ENCRYPTED_START..test_fixtures::ENCRYPTED_END {
+            let start = sector as usize * crypto::SECTOR_BYTES;
+            crypto::cbc_encrypt_for_test(
+                last,
+                &crypto::iv_for_sector(sector),
+                &mut image[start..start + crypto::SECTOR_BYTES],
+            );
+        }
+        fs::write(&source, image).unwrap();
+        let cancel = AtomicBool::new(false);
+        let resolve_offline = || {
+            resolve_with(&source, Some(temp.path()), true, &cancel, |_| {
+                panic!("a bundled match must not contact Redump")
+            })
+        };
+        assert_eq!(resolve_offline().unwrap().1, "bundled");
+        let run = |value: &serde_json::Value| {
+            ps3_workflow::run(
+                serde_json::from_value(value.clone()).unwrap(),
+                false,
+                &Arc::new(CancelToken::new()),
+                &mut |_, _, _| {},
+            )
+        };
+        let mut request = json!({"action":"export","sourcePath":source,"outputDir":output,
+            "decryptBeforeExport":true, "confirmOwnedDisc":true});
+        assert!(
+            run(&request)
+                .unwrap_err()
+                .starts_with("[PS3_DECRYPT_DISABLED]")
+        );
+        assert!(!output.exists());
+        request["allowDecrypt"] = json!(true);
+        request["dkeyPath"] = json!(temp.path().join("missing.key"));
+        assert!(
+            run(&request)
+                .unwrap_err()
+                .starts_with("[PS3_DKEY_UNREADABLE]")
+        );
+        assert!(!output.exists());
+        request.as_object_mut().unwrap().remove("dkeyPath");
+        let result = run(&request).unwrap();
+        assert_eq!(result["keySource"], "bundled");
+        assert_eq!(result["useRedump"], false);
+        assert!(fs::read(output.join("decrypted.iso")).unwrap() == fixture.plain);
+        assert_eq!(
+            fs::read(output.join("game/PS3_GAME/PARAM.SFO")).unwrap(),
+            fixture.param_sfo
+        );
+        let local = temp.path().join("override.dkey");
+        fs::write(&local, last).unwrap();
+        assert_eq!(resolve_offline().unwrap().1, "local");
+        let search = Search {
+            probe: KeyProbe::open(&source).unwrap(),
+            cancel: &cancel,
+            remaining: MAX_CANDIDATES,
+        };
+        cancel.store(true, std::sync::atomic::Ordering::Release);
+        assert!(
+            search
+                .bundled()
+                .unwrap_err()
+                .starts_with("[PS3_WORKFLOW_CANCELLED]")
+        );
+    }
 
     fn synthetic_zip(key: &[u8]) -> Vec<u8> {
         let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));

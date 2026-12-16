@@ -66,6 +66,8 @@ For model access, `chapter_ai_models` lists models. `chapter_ai_save_key` return
 
 The desktop calls `ps_disc_probe` and `ps_disc_workflow_run` for [PS1 / PS2](PS-DISC-WORKFLOW.md), and `ps3_probe_drive` and `ps3_workflow_run` for [PS3](PS3-WORKFLOW.md). Both use `platforms://progress` and `ps3_task_cancel({ taskId })`. Check `input_schemas.ps_run_request` and `input_schemas.ps3_run_request` in `schema --json`. A dry run validates the proposed operation without reading the physical drive. A separate request authorizes execution.
 
+PS3 `decrypt` and `export` with `decryptBeforeExport: true` can match a key offline without a file path. Real decryption requires `allowDecrypt: true`. A successful run reports `keySource` as `bundled`, `local`, `file` or `redump`. A preview never claims a match. The desktop-only `ps3_decrypt_iso` accepts an empty `keyPath` for offline matching.
+
 ## WebUI
 
 See [server setup](LINUX-HEADLESS.md). All API requests require a Bearer token. The same-origin browser bridge sends JSON to `POST /api/v1/ipc` with `Content-Type: application/json` and `X-Blushift-Confirm: true`. This header is a transport check. Commands that require explicit confirmation still check their own request fields.

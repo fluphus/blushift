@@ -47,6 +47,13 @@ impl KeySourceFormat {
 }
 
 impl DiscKey {
+    pub(super) fn from_raw(bytes: [u8; 16]) -> Self {
+        Self {
+            bytes,
+            source_format: KeySourceFormat::Raw16,
+        }
+    }
+
     /// 16 字节 AES 密钥（仅供本模块与 [`SectorCipher`] 使用）。
     fn as_bytes(&self) -> &[u8; 16] {
         &self.bytes
@@ -60,7 +67,11 @@ impl DiscKey {
 impl fmt::Debug for DiscKey {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         // 绝不输出密钥字节。
-        write!(formatter, "DiscKey(<redacted>, {})", self.source_format.as_str())
+        write!(
+            formatter,
+            "DiscKey(<redacted>, {})",
+            self.source_format.as_str()
+        )
     }
 }
 
@@ -99,7 +110,7 @@ impl KeyFileError {
     pub fn message(&self) -> String {
         match self {
             Self::Unreadable(error) => {
-                format!("无法读取密钥文件（需要用户自备的本地 .dkey 文件）：{error}")
+                format!("无法读取指定的本地密钥文件：{error}")
             }
             Self::Empty => "密钥文件为空。".to_string(),
             Self::TooLarge(bytes) => format!(
@@ -133,9 +144,8 @@ impl std::error::Error for KeyFileError {}
 ///
 /// 其它长度/字符一律拒绝；错误信息只报告长度/格式，不泄露内容。
 pub fn load_disc_key(path: &Path) -> Result<DiscKey, KeyFileError> {
-    let metadata = std::fs::metadata(path).map_err(|error| {
-        KeyFileError::Unreadable(format!("读取文件元数据失败：{error}"))
-    })?;
+    let metadata = std::fs::metadata(path)
+        .map_err(|error| KeyFileError::Unreadable(format!("读取文件元数据失败：{error}")))?;
     if !metadata.is_file() {
         return Err(KeyFileError::Unreadable(
             "路径不是普通文件（请选择用户自备的 .dkey 文件）".to_string(),
@@ -162,10 +172,7 @@ fn parse_key_bytes(bytes: &[u8]) -> Result<DiscKey, KeyFileError> {
     if bytes.len() == 16 {
         let mut key = [0u8; 16];
         key.copy_from_slice(bytes);
-        return Ok(DiscKey {
-            bytes: key,
-            source_format: KeySourceFormat::Raw16,
-        });
+        return Ok(DiscKey::from_raw(key));
     }
     let text = std::str::from_utf8(bytes).map_err(|_| KeyFileError::InvalidLength(bytes.len()))?;
     let trimmed = text.trim();
@@ -316,10 +323,8 @@ mod tests {
             0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
             0x0e, 0x0f,
         ];
-        let mut ciphertext = hex(
-            "7649abac8119b246cee98e9b12e9197d\
-             5086cb9b507219ee95db113a917678b2",
-        );
+        let mut ciphertext = hex("7649abac8119b246cee98e9b12e9197d\
+             5086cb9b507219ee95db113a917678b2");
         let disc_key = DiscKey {
             bytes: key,
             source_format: KeySourceFormat::Raw16,
@@ -371,10 +376,7 @@ mod tests {
         assert_eq!(&iv[..8], &[0u8; 8]);
         assert_eq!(&iv[8..], &[0, 0, 0, 0, 0, 0, 0, 1]);
         let iv = iv_for_sector(0x0123_4567_89ab_cdef);
-        assert_eq!(
-            &iv[8..],
-            &[0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef]
-        );
+        assert_eq!(&iv[8..], &[0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef]);
     }
 
     #[test]
@@ -394,8 +396,8 @@ mod tests {
         assert_eq!(
             key.as_bytes(),
             &[
-                0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc,
-                0xdd, 0xee, 0xff
+                0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+                0xee, 0xff
             ]
         );
     }

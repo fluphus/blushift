@@ -4,6 +4,8 @@
 
 Blushift 可以播放蓝光、UHD 蓝光和 DVD，把视频保存为 MKV，也能把音乐 CD 抓成 FLAC。Windows 和 Linux 都有桌面版。如果光驱接在 Linux 服务器上，可以直接用浏览器操作，也可以用命令行批量处理。
 
+[下载 Windows 或 Linux 版 Blushift](https://github.com/fluphus/blushift/releases/latest)
+
 ## 放入第一张盘
 
 在左侧选择光驱。Blushift 会在启动和插盘时识别盘片，空仓时也能查看型号、固件和硬件详情。多台光驱同时工作时，左下角会分别显示每个任务的速度和进度。
@@ -14,7 +16,7 @@ Blushift 可以播放蓝光、UHD 蓝光和 DVD，把视频保存为 MKV，也�
 | 两集连在一条视频里 | 先保存视频，再打开「无损拆分」，核对两集之间的章节切点。如果是第 5、6 集，把起始集填为 5，拆完核对两个文件的匹配结果，再写入资料。 |
 | 演唱会 | 保留整场视频，打开「章节 / 曲目命名」，粘贴歌单或从菜单截图识别曲名。拖动名称纠错时，章节时间保持不变。 |
 | 音乐 CD | 首次抓轨前先校准光驱读偏移，或手动填入已知值。可以保存整轨 FLAC 和 CUE，也可以按曲目分轨。 |
-| PlayStation 游戏 | 在桌面端或命令行备份 [PS1 / PS2](docs/PS-DISC-WORKFLOW.md) 或 [PS3](docs/PS3-WORKFLOW.md) 光盘。 |
+| PlayStation 游戏 | 在桌面端或命令行备份 [PS1 / PS2](docs/PS-DISC-WORKFLOW.md) 或 [PS3](docs/PS3-WORKFLOW.md) 光盘。PS3 解密默认用内置密钥库离线匹配。 |
 
 在「运行环境」里可以检查工具。拆分或写章节时需要的 MKVToolNix 可以按需安装，也可以指定已有目录。提取影碟视频需要另行安装 [MakeMKV](https://www.makemkv.com/)。能否读取取决于光驱、固件和盘片，UHD 尤其需要注意兼容性。
 

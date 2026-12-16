@@ -94,11 +94,29 @@ const METADATA_STATUS_LABEL: Record<string, string> = labels({
 });
 
 const KEY_DIR_STATUS_LABEL: Record<string, string> = labels({
-  notConfigured: "未配置",
   detected: "已检测到",
   missing: "路径不存在",
   invalidKind: "类型不符",
 });
+
+const KEY_DIR_NOTE: Record<string, string> = labels({
+  detected: "选择此目录后，会先查找本地密钥，再查内置库。",
+  missing: "无法访问该目录。请检查路径，或直接使用内置库。",
+  invalidKind: "请选择文件夹，或留空使用内置库。",
+});
+
+function platformErrorTitle(error: string): string {
+  switch (/^\[([A-Z0-9_]+)\]/.exec(error)?.[1]) {
+    case "PS3_KEY_NOT_FOUND": return tr("没有匹配的光盘密钥");
+    case "PS3_KEY_PROBE": return tr("无法验证密钥。若镜像已解密，请直接导出。");
+    case "PS3_KEY_DIRECTORY": return tr("请检查本地密钥目录，或取消勾选该目录。");
+    case "PS3_KEY_NETWORK": return tr("无法下载 Redump 密钥库，请检查网络或指定 dkey 文件。");
+    case "PS3_KEY_ARCHIVE": return tr("无法读取密钥压缩包。");
+    case "PS3_DKEY_UNREADABLE":
+    case "PS3_DKEY_INVALID": return tr("请检查指定的密钥文件，或留空使用内置库。");
+    default: return tr("PlayStation 操作失败");
+  }
+}
 
 const CAPABILITY_STATE_LABEL: Record<string, string> = labels({
   available: "可用",
@@ -247,6 +265,7 @@ interface WorkflowForm {
   expectedTitleId: string;
   outputDir: string;
   dkeyPath: string;
+  decryptBeforeExport: boolean;
   searchKeyDir: boolean;
   useRedump: boolean;
 }
@@ -254,8 +273,13 @@ interface WorkflowForm {
 const EMPTY_WORKFLOW: WorkflowForm = {
   action: "raw", source: "drive", drive: "", sourcePath: "", wait: "",
   expectedTitleId: "", outputDir: "", dkeyPath: "",
-  searchKeyDir: false, useRedump: false,
+  searchKeyDir: false, useRedump: false, decryptBeforeExport: false,
 };
+
+function workflowDecrypts(input: WorkflowForm): boolean {
+  return input.source !== "directory" && (input.action === "decrypt"
+    || (input.action === "export" && input.decryptBeforeExport));
+}
 
 function workflowRequest(
   input: WorkflowForm,
@@ -292,20 +316,20 @@ function workflowRequest(
     return { ...common, ...disc, action };
   }
   if (source === "directory" && action === "decrypt") return tr("解密不支持游戏目录。");
-  const dkeyPath = source === "directory" ? "" : input.dkeyPath.trim();
-  const searchKeyDir = source !== "directory" && input.searchKeyDir;
-  const useRedump = source !== "directory" && input.useRedump;
+  const decrypt = workflowDecrypts(input);
+  const dkeyPath = decrypt ? input.dkeyPath.trim() : "";
+  const searchKeyDir = decrypt && input.searchKeyDir;
+  const useRedump = decrypt && input.useRedump;
   const dkeyDir = searchKeyDir ? settings.keyDir?.trim() : undefined;
   if (dkeyPath && (searchKeyDir || useRedump)) return tr("指定 dkey 文件时不能同时自动匹配。");
   if (dkeyPath && !isLocalAbsolutePath(dkeyPath)) return tr("请指定 dkey 文件的完整路径。");
   if (searchKeyDir && (!dkeyDir || !isLocalAbsolutePath(dkeyDir))) return tr("请先在设置中保存本地密钥目录。");
-  const decrypt = Boolean(dkeyPath || dkeyDir || useRedump);
-  if (action === "decrypt" && !decrypt) return tr("请指定 dkey 文件，或选择自动匹配来源。");
   if (!dryRun && decrypt && settings.rawOnly) return tr("请先在「设置」中允许 PS3 解密并保存。");
   return {
     action,
     ...common,
     ...(source === "drive" ? disc : { sourcePath }),
+    ...(decrypt && action === "export" && { decryptBeforeExport: true }),
     ...(dkeyPath && { dkeyPath }),
     ...(dkeyDir && { dkeyDir }),
     ...(useRedump && { useRedump }),
@@ -333,8 +357,12 @@ function WorkflowReport({ report }: { report: Ps3WorkflowReportDto }) {
       <div>{report.stages.map((stage) => PHASE_LABELS[stage] ?? stage).join(" → ")}</div>
       <div className="mono">{tr("输出 · {0}", report.outputDir)}</div>
       {report.keySource ? (
-        <div>{tr("密钥来源 · {0}", { file: tr("指定文件"), local: tr("本地自动匹配"), redump: tr("Redump 公开库") }[report.keySource])}</div>
-      ) : report.useRedump && <div>{tr("实际执行时允许通过明文 HTTP 下载 Redump 整库，本次预演未联网。")}</div>}
+        <div>{tr("密钥来源 · {0}", { file: tr("指定文件"), local: tr("本地自动匹配"), bundled: tr("内置密钥库"), redump: tr("Redump 公开库") }[report.keySource])}</div>
+      ) : report.dryRun && report.stages.includes("keyLookup") && (
+        <div>{report.useRedump
+          ? tr("离线匹配失败后才会通过明文 HTTP 下载 Redump 整库。本次检查未联网。")
+          : tr("执行时将离线匹配密钥。本次检查未读取密钥。")}</div>
+      )}
       {report.raw && (
         <div className="mono">{tr("原盘 · {0} · SHA-256 {1}", formatBytes(report.raw.sizeBytes), report.raw.sha256)}</div>
       )}
@@ -454,7 +482,7 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
       setConfig(next);
       setForm(formFromSettings(next.settings));
       setDiscReport(null);
-      setWorkflow((current) => ({ ...current, useRedump: false }));
+      setWorkflow((current) => ({ ...current, searchKeyDir: false, useRedump: false }));
       setWorkflowReport(null);
     } catch (loadError) {
       if (mountedRef.current) setError(toErrorMessage(loadError));
@@ -505,11 +533,11 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
       setConfig(saved);
       setForm(formFromSettings(saved.settings));
       setDiscReport(null);
-      setWorkflow((current) => ({ ...current, useRedump: false }));
+      setWorkflow((current) => ({ ...current, searchKeyDir: false, useRedump: false }));
       setWorkflowReport(null);
       toast.push({
         source: "user",
-        kind: saved.settings.rawOnly ? "success" : "warn",
+        kind: "success",
         title: tr("PlayStation 备份设置已保存"),
         message: [
           saved.settings.externalToolsEnabled ? tr("已允许 PS1 / PS2 使用 redumper") : tr("已禁用 redumper"),
@@ -626,7 +654,6 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
     !form.rawOnly &&
     config?.settings.rawOnly === false &&
     isoPath.trim() !== "" &&
-    keyPath.trim() !== "" &&
     decryptOutputDir.trim() !== "" &&
     busy === null;
 
@@ -795,7 +822,8 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
     const sourceChanged = "action" in patch || "source" in patch || "sourcePath" in patch || "drive" in patch;
     setWorkflow((current) => ({
       ...current,
-      ...(sourceChanged && { useRedump: false, expectedTitleId: "", dkeyPath: "" }),
+      ...(sourceChanged && { useRedump: false, expectedTitleId: "", dkeyPath: "", searchKeyDir: false }),
+      ...(("source" in patch || "action" in patch) && { decryptBeforeExport: false }),
       ...patch,
     }));
     setWorkflowReport(null);
@@ -875,7 +903,7 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
   }
 
   function workflowInput(
-    field: Exclude<keyof WorkflowForm, "action" | "source" | "searchKeyDir" | "useRedump">,
+    field: Exclude<keyof WorkflowForm, "action" | "source" | "searchKeyDir" | "useRedump" | "decryptBeforeExport">,
     label: string,
     placeholder: string,
     picker?: "file" | "folder" | "output",
@@ -942,9 +970,7 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
   const discPlan = discRequest(disc);
   const allowExternalTools = config?.settings.externalToolsEnabled === true && form?.externalToolsEnabled === true;
   const needsToolAccess = config && !allowExternalTools;
-  const needsDecryptAccess = rawOnly && workflow.source !== "directory" &&
-    (workflow.action === "decrypt" || (workflow.action === "export" &&
-      (workflow.dkeyPath.trim() || workflow.searchKeyDir || workflow.useRedump)));
+  const needsDecryptAccess = rawOnly && workflowDecrypts(workflow);
   const discExecution = typeof discPlan === "string" ? discPlan
     : !allowExternalTools ? tr("执行前请在设置中允许外部工具并保存。")
     : !discReport?.dryRun ? tr("请先预演。") : approveDisc(discPlan, discReport);
@@ -1014,7 +1040,7 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
 
       {error !== null && (
         <ErrorNote
-          title={tr("PlayStation 操作失败")}
+          title={platformErrorTitle(error)}
           message={error}
           onDismiss={() => setError(null)}
         />
@@ -1127,27 +1153,39 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
               </>
             )}
           </details>
-          {workflow.action !== "raw" && workflow.source !== "directory" && (
-            <>
+          {workflow.action === "export" && workflow.source !== "directory" && (
+            <label className="mkv-check-row mkv-field-wide">
+              <input type="checkbox" checked={workflow.decryptBeforeExport} disabled={busyAny}
+                onChange={(event) => updateWorkflow({
+                  decryptBeforeExport: event.target.checked, dkeyPath: "", searchKeyDir: false, useRedump: false,
+                })} />
+              {tr("导出前解密")}
+            </label>
+          )}
+          {workflowDecrypts(workflow) && (
+            <details className="mkv-field-wide">
+              <summary>{workflow.dkeyPath.trim() ? tr("密钥 · 仅使用指定文件")
+                : workflow.useRedump ? tr("密钥 · 允许联网补查")
+                : workflow.searchKeyDir ? tr("密钥 · 本地目录优先")
+                : tr("密钥 · 内置库离线匹配")}</summary>
               {!workflow.searchKeyDir && !workflow.useRedump && workflowInput(
-                "dkeyPath", tr("指定 dkey 文件"),
-                workflow.action === "decrypt" ? tr("也可选择自动匹配") : tr("不指定来源则按明文处理"),
+                "dkeyPath", tr("指定 dkey 文件（可选）"), tr("留空使用内置密钥库"),
                 "file",
               )}
               <div className="cd-field mkv-field-wide">
-                <label className="mkv-check-row">
+                {ps3Settings?.keyDir && <label className="mkv-check-row">
                   <input type="checkbox" checked={workflow.searchKeyDir} disabled={busyAny}
                     onChange={(event) => updateWorkflow({ searchKeyDir: event.target.checked, dkeyPath: "" })} />
-                  {tr("自动匹配本地密钥目录（")}{ps3Settings?.keyDir || tr("尚未设置")}）
-                </label>
+                  {tr("先查本地目录，再查内置库（{0}）", ps3Settings.keyDir)}
+                </label>}
                 <label className="mkv-check-row">
                   <input type="checkbox" checked={workflow.useRedump} disabled={busyAny}
                     onChange={(event) => updateWorkflow({ useRedump: event.target.checked, dkeyPath: "" })} />
-                  {tr("本次允许从 Redump 获取公开整库（明文 HTTP，无法验证来源）")}
+                  {tr("离线未命中时，允许本次从 Redump 下载整库（明文 HTTP，无法验证来源）")}
                 </label>
-                <span className="hint-line">{tr("本地优先。联网时不发送盘号，下载内容只在内存中匹配；预演不读取密钥或联网。")}</span>
+                {workflow.useRedump && <span className="hint-line">{tr("不上传盘号，下载内容只在内存中匹配。检查设置时不会联网。")}</span>}
               </div>
-            </>
+            </details>
           )}
         </div>
         <p className="hint-line">{tr("仅备份你有权处理的自有光盘。文件将写入新目录。")}</p>
@@ -1199,7 +1237,7 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
                   onChange={(event) => updateForm({ rawOnly: event.target.checked })}
                 />
                 <span>{tr("仅允许原盘备份")}</span>
-                <span className="muted">{tr("关闭后可使用内置功能解密 PS3 光盘。导出已解密的文件不受影响。")}</span>
+                <span className="muted">{tr("关闭后即可解密 PS3 光盘，默认使用内置密钥库离线匹配。")}</span>
               </label>
               <label className="ps-preference">
                 <input
@@ -1219,7 +1257,13 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
               {taskInput("ps3-output-root", form.ps3OutputRoot, (ps3OutputRoot) => updateForm({ ps3OutputRoot }),
                 tr("PS3 默认保存位置"), tr("选择备份文件夹时从这里开始"), "folder", "")}
               {taskInput("ps3-key-dir", form.keyDir, (keyDir) => updateForm({ keyDir }),
-                tr("自备 .dkey 目录"), tr("例如 D:\\ps3-keys"), "folder", "", form.keyDir.trim() || null)}
+                tr("PS3 本地密钥目录（可选）"), tr("例如 D:\\ps3-keys"), "folder", "", form.keyDir.trim() || null)}
+              {keyDirStatus && keyDirStatus.status !== "notConfigured" && form.keyDir.trim() === config?.settings.keyDir && (
+                <p className="muted" role="status" aria-label={tr("PS3 密钥目录检测")}>
+                  {KEY_DIR_STATUS_LABEL[keyDirStatus.status] ?? keyDirStatus.status}
+                  {" · "}{KEY_DIR_NOTE[keyDirStatus.status] ?? keyDirStatus.note}
+                </p>
+              )}
               {config !== null && (
                 <p className="muted">{tr("设置文件")} <span className="mono">{config.settingsPath}</span></p>
               )}
@@ -1235,20 +1279,6 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
               </button>
             </div>
 
-            {keyDirStatus && (
-              <div className="headless-status" aria-label={tr("PS3 密钥目录检测")}>
-                <div className="headless-status-row">
-                  <span className={
-                    keyDirStatus.status === "detected" ? "badge ok"
-                      : keyDirStatus.status === "notConfigured" ? "badge neutral" : "badge warn"
-                  }>
-                    {KEY_DIR_STATUS_LABEL[keyDirStatus.status] ?? keyDirStatus.status}
-                  </span>
-                  <span className="headless-status-item">{keyDirStatus.label}</span>
-                  <span className="muted">{keyDirStatus.note}</span>
-                </div>
-              </div>
-            )}
           </>
         )}
       </div>
@@ -1377,11 +1407,13 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
         )}
 
         <h3 className="adv-group-title">{tr("解密 / 导出")}</h3>
-        <p className="hint-line">{tr("仅用于你有权备份的自有光盘。")}</p>
 
         {rawOnly && (
           <div className="hint-line" role="status">
             {tr("在设置中关闭「仅允许原盘备份」并保存后即可解密。")}
+            <button type="button" className="btn small ghost" disabled={busyAny} onClick={() => changeView("settings")}>
+              {tr("打开设置")}
+            </button>
           </div>
         )}
 
@@ -1389,7 +1421,7 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
         <div className="mkv-form-grid">
           <div className="cd-field mkv-field-wide">
             <label className="cd-field-label" htmlFor="ps3-decrypt-iso">
-              {tr("要解密的 PS3 原始 ISO（自有光盘备份）")}
+              {tr("PS3 原始 ISO")}
             </label>
             <div className="mkv-inline-row">
               <input
@@ -1415,7 +1447,7 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
 
           <div className="cd-field mkv-field-wide">
             <label className="cd-field-label" htmlFor="ps3-decrypt-key">
-              {tr("dkey 文件（仅本次使用）")}
+              {tr("指定 dkey 文件（可选）")}
             </label>
             <div className="mkv-inline-row">
               <input
@@ -1425,7 +1457,7 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
                 value={keyPath}
                 disabled={busyAny}
                 spellCheck={false}
-                placeholder={tr("例如 D:\\ps3-keys\\BCES01584.dkey")}
+                placeholder={tr("留空使用内置密钥库")}
                 onChange={(event) => setKeyPath(event.target.value)}
               />
               <button
@@ -1437,7 +1469,7 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
                 {tr("选择 dkey")}
               </button>
             </div>
-            <p className="mkv-card-note">{tr("支持 16 字节原始 .dkey 或 32 位十六进制文本。")}</p>
+            {keyPath.trim() && <p className="mkv-card-note">{tr("支持 16 字节原始 .dkey 或 32 位十六进制文本。")}</p>}
           </div>
 
           <div className="cd-field mkv-field-wide">
@@ -1475,11 +1507,7 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
             className="btn small primary"
             disabled={!decryptReady}
             onClick={() => void runDecrypt(false)}
-            title={
-              rawOnly
-                ? tr("当前仅允许原盘备份，请先在设置中关闭并保存")
-                : tr("解密 ISO 并校验 PS3_GAME/PARAM.SFO")
-            }
+            title={tr("解密 ISO 并校验 PS3_GAME/PARAM.SFO")}
           >
             {busy === "decrypt" ? tr("解密中…") : tr("仅解密")}
           </button>
@@ -1676,7 +1704,11 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
           ))}
         </div>
       )}
-      {view === "settings" && config && <p className="ps-legal" role="note">{config.legalNotice}</p>}
+      {view === "settings" && config && (
+        <p className="ps-legal" role="note">
+          {tr(config.legalNotice || "仅限自有光盘的个人备份，请遵守当地法律和授权条款。密钥不会写入日志或备份。")}
+        </p>
+      )}
     </section>
   );
 }

@@ -6,6 +6,7 @@ import * as jsx from "react/jsx-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import * as text from "../i18n/text.ts";
+import { chooseLanguage } from "../i18n/locale.ts";
 import * as format from "./format.ts";
 import * as optical from "./opticalMedia.ts";
 const { MEDIA_MODES, mediaModeFor, detectedPlayStation, preferredDrive, videoDiscName } = optical;
@@ -26,13 +27,13 @@ function load(file, modules, extra = "") {
   return exports;
 }
 
-const { EMPTY_WORKFLOW, formFromSettings, settingsFromForm, workflowRequest, WorkflowReport, PlatformSupportCard, EMPTY_DISC, discRequest, approveDisc, DiscResult } = load(
+const { EMPTY_WORKFLOW, formFromSettings, settingsFromForm, workflowRequest, WorkflowReport, platformErrorTitle, PlatformSupportCard, EMPTY_DISC, discRequest, approveDisc, DiscResult } = load(
   "../components/PlatformSupportCard.tsx",
   {
     react, "react/jsx-runtime": jsx, "../lib/format": format,
     "../lib/hostCapabilities": { useHostCapabilities: () => ({ isWebUi: true, host: "webui" }) },
   },
-  "\nexport { EMPTY_WORKFLOW, formFromSettings, settingsFromForm, workflowRequest, WorkflowReport, EMPTY_DISC, discRequest, approveDisc, DiscResult };",
+  "\nexport { EMPTY_WORKFLOW, formFromSettings, settingsFromForm, workflowRequest, WorkflowReport, platformErrorTitle, EMPTY_DISC, discRequest, approveDisc, DiscResult };",
 );
 const locked = { rawOnly: true, externalToolsEnabled: false };
 const enabled = { rawOnly: false, externalToolsEnabled: false };
@@ -191,12 +192,14 @@ test("platform settings keep both switches and directories while dropping obsole
 test("PS3 backup, built-in decryption and export requests are independent of external tool access", () => {
   const settings = { ...enabled, keyDir: "/keys" };
   for (const action of ["raw", "decrypt", "export"]) {
-    const request = workflowRequest({ ...disc, action, searchKeyDir: true }, settings, false);
+    const form = { ...disc, action, searchKeyDir: true, decryptBeforeExport: action === "export" };
+    const request = workflowRequest(form, settings, false);
     assert.deepEqual(request, {
       action, drive: "F", outputDir: disc.outputDir, confirmOwnedDisc: true,
       ...(action !== "raw" && { dkeyDir: "/keys", allowDecrypt: true }),
+      ...(action === "export" && { decryptBeforeExport: true }),
     });
-    assert.deepEqual(workflowRequest({ ...disc, action, searchKeyDir: true },
+    assert.deepEqual(workflowRequest(form,
       { ...settings, externalToolsEnabled: true }, false), request);
   }
 });
@@ -221,15 +224,20 @@ test("accept one explicit drive and optional positive wait; never infer a device
 
 test("only send selected source and action fields; raw-only blocks every decryption", () => {
   const file = { ...disc, source: "iso", sourcePath: "/disc.iso", wait: "12", action: "decrypt" };
-  assert.equal(typeof workflowRequest(file, enabled, false), "string");
+  assert.deepEqual(workflowRequest(file, enabled, false), {
+    action: "decrypt", sourcePath: file.sourcePath, outputDir: file.outputDir,
+    confirmOwnedDisc: true, allowDecrypt: true,
+  });
+  assert.match(workflowRequest(file, locked, false), /允许 PS3 解密/);
   assert.match(workflowRequest({ ...file, dkeyPath: "relative.dkey" }, enabled, false), /dkey 文件的完整路径/);
   assert.equal(typeof workflowRequest({ ...directory, action: "decrypt" }, enabled, true), "string");
   for (const action of ["decrypt", "export"]) {
-    const keyed = { ...file, action, dkeyPath: "/local.dkey" };
+    const keyed = { ...file, action, dkeyPath: "/local.dkey", decryptBeforeExport: action === "export" };
     assert.match(workflowRequest(keyed, locked, false), /允许 PS3 解密/);
     assert.deepEqual(workflowRequest(keyed, enabled, false), {
       action, sourcePath: file.sourcePath, outputDir: file.outputDir, confirmOwnedDisc: true,
       allowDecrypt: true, dkeyPath: "/local.dkey",
+      ...(action === "export" && { decryptBeforeExport: true }),
     });
   }
   assert.deepEqual(workflowRequest({ ...directory, action: "export" }, locked, false), {
@@ -237,7 +245,20 @@ test("only send selected source and action fields; raw-only blocks every decrypt
   });
 });
 
-test("automatic key sources are opt-in and excluded from raw and directory requests", () => {
+test("offline matching needs no path, and plain exports ignore hidden key options", () => {
+  const input = { ...disc, action: "export", decryptBeforeExport: true };
+  const plain = { action: "export", drive: "F", outputDir: disc.outputDir };
+  assert.deepEqual(workflowRequest({ ...input, decryptBeforeExport: false, dkeyPath: "/hidden", useRedump: true }, locked, true), plain);
+  assert.deepEqual(workflowRequest(input, enabled, true), { ...plain, decryptBeforeExport: true });
+  assert.deepEqual(workflowRequest(input, enabled, false), {
+    ...plain, decryptBeforeExport: true, confirmOwnedDisc: true, allowDecrypt: true,
+  });
+  assert.match(workflowRequest(input, locked, false), /允许 PS3 解密/);
+  assert.deepEqual(workflowRequest({ ...input, source: "directory", sourcePath: "/game" }, locked, true),
+    { action: "export", sourcePath: "/game", outputDir: disc.outputDir });
+});
+
+test("additional key sources are opt-in and excluded from raw and directory requests", () => {
   const settings = { ...enabled, keyDir: "/keys" };
   const automatic = { ...disc, action: "decrypt", searchKeyDir: true, useRedump: true };
   assert.match(workflowRequest(automatic, enabled, true), /密钥目录/);
@@ -253,6 +274,24 @@ test("automatic key sources are opt-in and excluded from raw and directory reque
     assert.equal(typeof request, "object");
     for (const key of ["useRedump", "dkeyDir", "allowDecrypt"]) assert.ok(!(key in request));
   }
+});
+
+test("bundled key matching, offline previews and network consent read correctly in each language", () => {
+  const render = (details) => renderToStaticMarkup(react.createElement(WorkflowReport, { report: {
+    action: "decrypt", stages: ["probe", "keyLookup", "decrypt"], outputDir: "/out", ...details,
+  }}));
+  try {
+    for (const [locale, label, offline] of [["zh-CN", "内置密钥库", "未读取密钥"], ["en", "Built-in key database", "did not read any keys"], ["ja", "内蔵キーデータベース", "キーを読み取っていません"]]) {
+      chooseLanguage(locale);
+      const result = render({ keySource: "bundled", useRedump: true, dryRun: false });
+      assert.ok(result.includes(label));
+      assert.doesNotMatch(result, /Redump|HTTP|undefined/);
+      assert.ok(render({ dryRun: true }).includes(offline));
+      assert.match(render({ dryRun: true, useRedump: true }), /HTTP/);
+      assert.match(platformErrorTitle("[PS3_KEY_NOT_FOUND] details"), /dkey|光盘密钥/);
+      assert.match(platformErrorTitle("[PS3_KEY_NETWORK] details"), /Redump/);
+    }
+  } finally { chooseLanguage("system"); }
 });
 
 test("PS3 backup report shows verification data and the selected key source", () => {
@@ -347,6 +386,8 @@ test("WebUI omits the desktop card; desktop IPC preserves the task ID and dryRun
     outputDir: "/decrypted", confirmOwnedDisc: true,
   };
   assert.deepEqual(await ipc.ps3DecryptIso(decrypt), ["ps3_decrypt_iso", decrypt]);
+  const offline = { ...decrypt, keyPath: "" };
+  assert.deepEqual(await ipc.ps3DecryptIso(offline), ["ps3_decrypt_iso", offline]);
   const exportGame = {
     taskId: "export", sourcePath: "/decrypted/raw.dec.iso", outputDir: "/game", confirmOwnedDisc: true,
   };

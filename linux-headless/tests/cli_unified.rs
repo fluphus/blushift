@@ -816,6 +816,7 @@ fn ps3_run_dry_run_accepts_file_and_bounded_stdin_without_writing_output() {
     assert_eq!(report["dry_run"], true);
 
     let properties = &schema["input_schemas"]["ps3_run_request"]["properties"];
+    assert_eq!(properties["decryptBeforeExport"]["default"], false);
     assert_eq!(properties["useRedump"]["default"], false);
     assert_eq!(properties["dkeyDir"]["type"], "string");
     assert_eq!(properties["dkeyPath"]["type"], "string");
@@ -828,7 +829,21 @@ fn ps3_run_dry_run_accepts_file_and_bounded_stdin_without_writing_output() {
         json!(["wait", "probe", "raw", "export"])
     );
     assert!(!output.exists());
+    export["decryptBeforeExport"] = json!(true);
+    let plan = json_outcome(&run_stdin(&args, &export.to_string()));
+    assert_eq!(
+        plan["stages"],
+        json!(["wait", "probe", "raw", "keyLookup", "decrypt", "export"])
+    );
+    assert_eq!(plan["useRedump"], false);
     request["action"] = json!("decrypt");
+    let plan = json_outcome(&run_stdin(&args, &request.to_string()));
+    assert_eq!(
+        plan["stages"],
+        json!(["wait", "probe", "raw", "keyLookup", "decrypt"])
+    );
+    assert_eq!(plan["useRedump"], false);
+    assert!(plan.get("keySource").is_none());
     request["useRedump"] = json!(true);
     request["dkeyDir"] = json!(root.join("missing-keys"));
     let automatic = run_stdin(&args, &request.to_string());

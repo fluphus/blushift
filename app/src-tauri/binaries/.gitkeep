@@ -1,0 +1,4 @@
+此目录由 tools/packaging/prepare-sidecar.ps1 生成/维护：
+- .gitkeep 保证目录始终存在（tauri.conf.json 的 bundle.resources 映射 "binaries/" -> 安装根目录）；
+- blushift-drive-helper.exe 为 cargo build 出的 UAC helper，构建前由脚本复制到这里，
+  打包后安装到主程序 exe 同目录（应用按 current_exe().parent()/blushift-drive-helper.exe 解析）。

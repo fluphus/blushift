@@ -1,0 +1,37 @@
+{
+  "name": "blushift",
+  "private": true,
+  "license": "GPL-3.0-or-later",
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "typecheck": "tsc --noEmit",
+    "preview": "vite preview",
+    "tauri": "tauri",
+    "build:release": "tauri build",
+    "sidecar": "node ../tools/packaging/prepare-sidecar.mjs release",
+    "sidecar:debug": "node ../tools/packaging/prepare-sidecar.mjs debug",
+    "build:before": "npm run sidecar && npm run build",
+    "package:thin": "powershell -NoProfile -ExecutionPolicy Bypass -File ../tools/packaging/package-thin.ps1",
+    "package:offline": "powershell -NoProfile -ExecutionPolicy Bypass -File ../tools/packaging/package-offline.ps1",
+    "package:verify": "powershell -NoProfile -ExecutionPolicy Bypass -File ../tools/packaging/verify-artifacts.ps1",
+    "package:verify:strict": "powershell -NoProfile -ExecutionPolicy Bypass -File ../tools/packaging/verify-artifacts.ps1 -Strict"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.12.5",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "three": "^0.183.2"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.12.6",
+    "@types/react": "^19.1.8",
+    "@types/react-dom": "^19.1.6",
+    "@types/three": "^0.183.1",
+    "@vitejs/plugin-react": "^6.0.2",
+    "typescript": "~6.0.3",
+    "vite": "^8.0.16"
+  }
+}

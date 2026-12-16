@@ -1,0 +1,1267 @@
+.chapter-ocr {
+  container: chapter-editor / inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  color: var(--text);
+}
+
+/* ─── 紧凑头：产物 + 目标标题 + 建议警示 + 设置/收起 ─────────────────────── */
+
+.chapter-ocr-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+
+.chapter-ocr-head-main {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  min-width: 0;
+}
+
+.chapter-ocr-title {
+  margin: 0;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.chapter-ocr-bound {
+  min-width: 0;
+  max-width: min(440px, 100%);
+  overflow: hidden;
+  color: var(--text-dim);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chapter-ocr-bound.is-empty {
+  padding: 10px 0;
+  color: var(--text-muted);
+}
+
+.chapter-ocr-pick-mkv {
+  flex: 0 0 auto;
+}
+
+.chapter-ocr-head-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.chapter-ocr-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chapter-ocr-confirm-badge {
+  letter-spacing: 0.01em;
+}
+
+/* 目标标题、引擎与语言 */
+
+.chapter-ocr-target-select,
+.chapter-ocr-engine-select,
+.chapter-ocr-language {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+
+.chapter-ocr-target-select select {
+  max-width: min(560px, 100%);
+}
+
+.chapter-ocr-engine-select select {
+  max-width: min(320px, 100%);
+}
+
+/* ─── 提示 / 工具警告 ───────────────────────────────────────────────────── */
+
+.chapter-ocr-target-hint {
+  margin: 0;
+}
+
+.chapter-ocr-tool-warning {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 8px 10px;
+  border: 1px solid var(--warn-border);
+  border-radius: var(--radius-sm);
+  background: var(--warn-soft);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.chapter-ocr-tool-warning-text {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.chapter-ocr-tool-warning-text strong {
+  color: var(--warn);
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.chapter-ocr-tool-warning-text span {
+  color: var(--text-muted);
+}
+
+.chapter-ocr-tool-warning-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.chapter-ocr-error-url {
+  min-width: 0;
+  max-width: 320px;
+  overflow: hidden;
+  color: var(--text-dim);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ─── OCR 设置抽屉 ─────────────────────────────────────────────────────── */
+
+.chapter-ocr-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+
+.chapter-ocr-settings-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.chapter-ocr-settings-head strong {
+  margin-right: auto;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+
+.chapter-ocr-settings-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+}
+
+.chapter-ocr-settings-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.chapter-ocr-settings-block > .chapter-ocr-settings-block {
+  gap: 5px;
+}
+
+.chapter-ocr-settings-note {
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.55;
+  word-break: break-word;
+}
+
+.chapter-ocr-settings-grid.chapter-ai-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: center;
+  gap: 10px 24px;
+}
+
+.chapter-ai-grid .chapter-ocr-engine-select,
+.chapter-ai-field {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: 6px 8px;
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+
+.chapter-ai-field > span,
+.chapter-ai-grid .chapter-ocr-engine-select > span {
+  flex: 0 0 6.5em;
+}
+
+.chapter-ai-field :is(input, select),
+.chapter-ai-grid .chapter-ocr-engine-select select {
+  flex: 1 1 160px;
+  min-width: 0;
+  max-width: 100%;
+  text-overflow: ellipsis;
+}
+
+.chapter-ai-credential {
+  display: flex;
+  align-items: center;
+  flex: 1 1 160px;
+  min-width: 0;
+  gap: 6px;
+}
+
+.chapter-ai-credential .btn {
+  flex: none;
+}
+
+.chapter-ai-wide {
+  grid-column: 1 / -1;
+}
+
+.chapter-ai-summary {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+@container chapter-editor (max-width: 640px) {
+  .chapter-ocr-head-controls { width: 100%; }
+
+  .chapter-ocr-target-select {
+    flex: 1 1 240px;
+    flex-wrap: nowrap;
+  }
+
+  .chapter-ocr-target-select > span { white-space: nowrap; }
+  .chapter-ocr-target-select select { flex: 1 1 0; min-width: 0; }
+}
+
+@container chapter-editor (max-width: 610px) {
+  .chapter-ocr-settings-grid.chapter-ai-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container chapter-editor (max-width: 480px) {
+  .chapter-ai-field > span,
+  .chapter-ai-grid .chapter-ocr-engine-select > span {
+    flex-basis: 100%;
+  }
+}
+
+.chapter-ocr-paddle-language {
+  color: var(--accent-text);
+}
+
+.chapter-ocr-engine-warning {
+  margin: 0;
+}
+
+.chapter-ocr-engine-problems {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.chapter-ocr-engine-file-list {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--text-dim);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chapter-ocr-engine-install {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.chapter-ocr-engine-install .muted {
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.chapter-ocr-engine-installing {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.chapter-ocr-spinner {
+  flex: 0 0 auto;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--accent-border-strong);
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: chapter-ocr-spin 0.8s linear infinite;
+}
+
+@keyframes chapter-ocr-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chapter-ocr-spinner {
+    animation: none;
+    border-top-color: var(--accent-border-strong);
+  }
+}
+
+.chapter-ocr-install-notice {
+  padding: 6px 8px;
+  border: 1px solid var(--ok-border);
+  border-radius: var(--radius-sm);
+  background: var(--ok-soft);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.55;
+  word-break: break-word;
+}
+
+/* ─── 技术诊断（默认折叠；模型目录去重）────────────────────────────────── */
+
+.chapter-ocr-diagnostics {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.chapter-ocr-diagnostics > summary {
+  padding: 2px 0;
+  color: var(--text-dim);
+  cursor: pointer;
+  user-select: none;
+}
+
+.chapter-ocr-diagnostics > summary:hover {
+  color: var(--text);
+}
+
+.chapter-ocr-diagnostics-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 6px;
+  padding: 10px 0;
+}
+
+.chapter-ocr-diag-meta {
+  font-size: 11.5px;
+}
+
+.chapter-ocr-diag-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.chapter-ocr-diag-line > span:first-child {
+  flex: 0 0 auto;
+  color: var(--text-dim);
+}
+
+.chapter-ocr-diag-path {
+  flex: 1;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chapter-ocr-file-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chapter-ocr-file-list li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.chapter-ocr-file-list li .mono {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chapter-ocr-file-list li[data-file-state="missing"] .mono {
+  color: var(--danger-text);
+}
+
+.chapter-ocr-file-list li[data-file-state="invalid"] .mono {
+  color: var(--warn);
+}
+
+/* ─── 错误块（原始错误可复制 + 就地恢复按钮）────────────────────────────── */
+
+.chapter-ocr-error {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--danger-border);
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft);
+}
+
+.chapter-ocr-error-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.chapter-ocr-error-head strong {
+  color: var(--danger-text);
+  font-size: 12.5px;
+}
+
+.chapter-ocr-error-text {
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--danger-text);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.chapter-ocr-error-hint {
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.chapter-ocr-error-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* ─── 4 步动作条 ───────────────────────────────────────────────────────── */
+
+.chapter-ocr-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 10px 0;
+}
+
+.chapter-ocr-actions-steps,
+.chapter-ocr-actions-utils {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.chapter-ocr-actions-utils {
+  margin-left: auto;
+}
+
+.chapter-ocr-running-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border: 1px solid var(--ok-border);
+  border-radius: var(--radius-sm);
+  background: var(--ok-soft);
+  color: var(--ok);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* ─── 批量粘贴抽屉 ─────────────────────────────────────────────────────── */
+
+.chapter-ocr-paste {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 10px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-recessed);
+}
+
+.chapter-ocr-paste-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+.chapter-ocr-paste-head strong {
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.chapter-ocr-paste-head .muted {
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.chapter-ocr-paste-input {
+  width: 100%;
+  min-height: 92px;
+}
+
+.chapter-ocr-paste-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.chapter-ocr-paste-foot .muted {
+  margin-right: auto;
+  font-size: 11.5px;
+}
+
+/* ─── 通知 / 回退警告 ─────────────────────────────────────────────────── */
+
+.chapter-ocr-notice,
+.chapter-page-check {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.chapter-page-check > span {
+  margin-right: auto;
+  color: var(--warn);
+}
+
+.chapter-ocr-fallback-warning {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border: 1px solid var(--warn-border);
+  border-radius: var(--radius-sm);
+  background: var(--warn-soft);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.55;
+  word-break: break-word;
+}
+
+.chapter-ocr-fallback-warning strong {
+  color: var(--warn);
+}
+
+/* ─── 并排校对：菜单截图/原始 OCR ∥ 章节名编辑器 ───────────────────────── */
+
+.chapter-ocr-body {
+  display: grid;
+  grid-template-columns: minmax(240px, 38%) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.chapter-ocr-preview,
+.chapter-ocr-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.chapter-ocr-preview-head,
+.chapter-ocr-rows-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.chapter-ocr-preview-head select.chapter-quick-language {
+  min-height: 25px;
+  height: 25px;
+  padding-block: 2px;
+  font-size: 12px;
+}
+
+.chapter-ocr-preview-head .btn.small {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 4px;
+  min-height: 25px;
+  font-size: 12px;
+}
+
+.chapter-ocr-preview-frame {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: #000;
+  transition: border-color 0.15s ease;
+}
+
+.chapter-ocr-preview-frame.is-zoomable {
+  cursor: zoom-in;
+}
+
+.chapter-ocr-preview-frame.is-zoomable:hover,
+.chapter-ocr-preview-frame.is-zoomable:focus-visible {
+  border-color: var(--accent-border-strong);
+}
+
+.chapter-ocr-preview-frame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.chapter-ocr-preview-empty {
+  padding: 12px;
+  color: var(--text-dim);
+  font-size: 12px;
+  line-height: 1.55;
+  text-align: center;
+}
+
+.chapter-ocr-preview-details {
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.chapter-ocr-preview-details > summary {
+  padding: 1px 0;
+  color: var(--text-dim);
+  cursor: pointer;
+  user-select: none;
+}
+
+.chapter-ocr-preview-details > summary:hover {
+  color: var(--text);
+}
+
+.chapter-ocr-preview-tech {
+  margin: 5px 0 3px;
+  color: var(--text-dim);
+  font-size: 11px;
+  line-height: 1.5;
+  word-break: break-all;
+}
+
+.chapter-ocr-preview-path {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-dim);
+  font-size: 11px;
+}
+
+.chapter-ocr-preview-path > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* OCR 原始文本：点击任意行填入最近聚焦的章节输入框。 */
+
+.chapter-ocr-raw {
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.chapter-ocr-raw > summary {
+  padding: 1px 0;
+  color: var(--text-dim);
+  cursor: pointer;
+  user-select: none;
+}
+
+.chapter-ocr-raw > summary:hover {
+  color: var(--text);
+}
+
+.chapter-ocr-raw-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 260px;
+  margin-top: 5px;
+  overflow: auto;
+}
+
+.chapter-ocr-raw-line {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  width: 100%;
+  padding: 4px 7px;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1.45;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chapter-ocr-raw-line:last-child {
+  border-bottom: none;
+}
+
+.chapter-ocr-raw-line:hover {
+  background: var(--accent-soft);
+}
+
+.chapter-ocr-raw-line:focus-visible {
+  outline: 1px solid var(--laser);
+  outline-offset: -1px;
+}
+
+.chapter-ocr-raw-index {
+  flex: 0 0 auto;
+  width: 2.2em;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.chapter-ocr-raw-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.chapter-ocr-raw-empty {
+  margin-top: 5px;
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.chapter-ocr-raw-hint {
+  padding: 10px 0;
+  color: var(--accent-text);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+/* ─── 章节编辑器（摘要 + 表格）────────────────────────────────────────── */
+
+.chapter-ocr-rows:only-child {
+  grid-column: 1 / -1;
+}
+
+.chapter-ocr-rows-head {
+  gap: 3px 10px;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.chapter-ocr-summary,
+.chapter-edit-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  min-width: 0;
+}
+
+.chapter-ocr-summary strong {
+  color: var(--heading);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.chapter-pending,
+.chapter-ocr-table [data-row-status="padded"] .chapter-ocr-status {
+  color: var(--warn);
+}
+
+.chapter-edit-actions {
+  gap: 2px;
+  margin-left: auto;
+}
+
+.chapter-edit-actions > span { margin-right: 5px; }
+.chapter-edit-actions .btn.small,
+.chapter-ocr-summary .chapter-ocr-next-pending {
+  min-height: 25px;
+  padding: 2px 6px;
+  font-size: 12px;
+}
+
+.chapter-ocr-engine-result {
+  min-width: 0;
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+.chapter-ocr-rows-empty {
+  margin: 8px;
+  padding: 10px 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.chapter-move-tip {
+  color: var(--text-muted);
+  line-height: 1.55;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chapter-ocr-table-wrap {
+  max-height: clamp(236px, 43vh, 490px);
+  overflow: auto;
+  scroll-padding-block: 32px 6px;
+  container-type: inline-size;
+}
+
+.chapter-ocr-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 12.5px;
+  table-layout: fixed;
+}
+
+.chapter-ocr .chapter-ocr-table th,
+.chapter-ocr .chapter-ocr-table td {
+  padding: 4px;
+  border-top: 0;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.chapter-ocr .chapter-ocr-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg);
+  color: var(--text-dim);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.chapter-ocr .chapter-ocr-table thead th:first-child { width: 56px; text-align: center; }
+.chapter-ocr .chapter-ocr-table thead th:nth-child(2) { width: 94px; }
+.chapter-ocr .chapter-ocr-table thead th:nth-child(3) { padding-left: 12px; }
+.chapter-ocr .chapter-ocr-table thead th:nth-child(4) { width: 56px; }
+.chapter-ocr:lang(en) .chapter-ocr-table thead th:nth-child(4) { width: 78px; }
+.chapter-ocr:lang(en) .chapter-ocr-table thead th:last-child { width: 96px; }
+.chapter-ocr .chapter-ocr-table thead th:last-child { width: 86px; padding-right: 12px; text-align: right; }
+.chapter-ocr-table tbody tr:last-child td { border-bottom: none; }
+
+.chapter-ocr-table tbody tr:is(:hover,:focus-within) {
+  background: color-mix(in srgb, var(--bg-hover) 45%, transparent);
+}
+
+.chapter-ocr-table tbody tr[data-moving] { background: var(--laser-soft); }
+.chapter-ocr-table tbody tr[data-target="before"] td { box-shadow: inset 0 2px var(--laser); }
+.chapter-ocr-table tbody tr[data-target="after"] td { box-shadow: inset 0 -2px var(--laser); }
+
+.chapter-ocr .chapter-ocr-table .chapter-ocr-index {
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+.chapter-name-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 28px;
+  padding: 0;
+  gap: 6px;
+  font: inherit;
+  color: inherit;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
+}
+
+.chapter-name-handle svg { opacity: .65; }
+.chapter-name-handle:disabled { cursor: default; }
+.chapter-name-handle:disabled svg { display: none; }
+.chapter-name-handle:is(:hover,:focus-visible):enabled {
+  background: var(--laser-soft);
+  color: var(--laser);
+}
+.chapter-name-handle:active:enabled { cursor: grabbing; }
+
+.chapter-ocr-index input.chapter-move-number {
+  width: 100%;
+  padding: 3px 1px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.chapter-ocr-time {
+  color: var(--text-muted);
+  font: 11.5px "Cascadia Mono", "JetBrains Mono", Consolas, ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.chapter-ocr-input {
+  width: 100%;
+  --field-padding: 7px;
+}
+
+.chapter-ocr-input.excluded { text-decoration: line-through; }
+.chapter-ocr-status { font-size: 12px; color: var(--text-muted); }
+.chapter-ocr-table [data-row-status="edited"] .chapter-ocr-status { color: var(--laser); }
+
+.chapter-ocr .chapter-ocr-table .chapter-ocr-row-actions { text-align: right; }
+.chapter-ocr-row-actions .btn.small {
+  min-height: 27px;
+  vertical-align: middle;
+  padding: 3px 7px;
+  font-size: 12px;
+}
+.chapter-ocr-row-actions .btn.chapter-name-reset {
+  padding: 3px 5px;
+  color: var(--text-muted);
+}
+
+/* 窄列保留时间和移动入口，改在名称上显示状态色。 */
+@container (max-width: 460px) {
+  .chapter-ocr .chapter-ocr-table thead th:first-child { width: 48px; }
+  .chapter-ocr .chapter-ocr-table thead th:nth-child(2) { width: 86px; }
+  .chapter-ocr .chapter-ocr-table thead th:last-child { width: 74px; }
+  .chapter-ocr-table :is(th, td):nth-child(4) { display: none; }
+  .chapter-ocr-row-actions .btn.small { padding-inline: 4px; }
+  .chapter-ocr-table [data-row-status="padded"] .chapter-ocr-input { color: var(--warn); }
+  .chapter-ocr-table [data-row-status="edited"] .chapter-ocr-input { color: var(--laser); }
+}
+
+/* ─── 吸底写入条 ───────────────────────────────────────────────────────── */
+
+.chapter-ocr-apply {
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.chapter-ocr-apply-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 7px 12px;
+}
+
+.chapter-ocr-apply-info {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+  min-width: 0;
+}
+
+.chapter-ocr-apply-count {
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.chapter-ocr-apply-range {
+  color: var(--text-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.chapter-ocr-apply-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  margin-left: auto;
+}
+
+.chapter-ocr-apply-target {
+  min-width: 0;
+  max-width: 220px;
+  overflow: hidden;
+  color: var(--text-dim);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chapter-ocr-apply-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  color: var(--text-dim);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.chapter-ocr-apply-meta .mono {
+  white-space: nowrap;
+}
+
+.chapter-ocr-success {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding: 6px 8px;
+  border: 1px solid var(--ok-border);
+  border-radius: var(--radius-sm);
+  background: var(--ok-soft);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* ─── 全屏截图放大浮层（Esc / 背景点击 / 关闭按钮）───────────────────── */
+
+.chapter-ocr-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.93);
+  cursor: zoom-out;
+}
+
+.chapter-ocr-lightbox img {
+  max-width: 96vw;
+  max-height: 92vh;
+  object-fit: contain;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: #000;
+  cursor: default;
+}
+
+.chapter-ocr-lightbox-close {
+  position: absolute;
+  top: 18px;
+  right: 22px;
+  padding: 6px 12px;
+  border: 1px solid var(--accent-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.chapter-ocr-lightbox-close:hover {
+  background: var(--bg-hover);
+}
+
+.chapter-ocr-lightbox-close:focus-visible {
+  outline: 1px solid var(--laser);
+  outline-offset: 1px;
+}
+
+/* ─── 窄视口：并排 → 上下堆叠 ─────────────────────────────────────────── */
+
+@container chapter-editor (max-width: 940px) {
+  .chapter-ocr-body {
+    grid-template-columns: minmax(200px, 34%) minmax(0, 1fr);
+    gap: 10px;
+  }
+}
+
+@container chapter-editor (max-width: 642px) {
+  .chapter-ocr-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .chapter-ocr-preview {
+    width: min(100%, 410px);
+    justify-self: center;
+  }
+}
+
+@media (max-width: 980px) {
+  .chapter-ocr-settings-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .chapter-ocr-apply-actions {
+    width: 100%;
+    margin-left: 0;
+  }
+}
+
+@media (max-width: 720px) {
+  .chapter-ocr-actions,
+  .chapter-ocr-tool-warning,
+  .chapter-ocr-apply {
+    align-items: stretch;
+  }
+
+  .chapter-ocr-actions-steps,
+  .chapter-ocr-actions-utils {
+    width: 100%;
+  }
+
+  .chapter-ocr-actions-utils {
+    margin-left: 0;
+  }
+
+  .chapter-ocr-target-select,
+  .chapter-ocr-target-select select {
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .chapter-ocr-apply-target {
+    max-width: 100%;
+  }
+}
+
+/* ─── MKV 抓取结果表：每行按钮 + 按行展开的 OCR 卡 ─────────────────────── */
+
+.chapter-ocr-table-hint {
+  margin: 6px 0 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.cd-table td.chapter-ocr-row-cell,
+.cd-table td.chapter-output-file {
+  white-space: normal;
+}
+
+.chapter-output-file .mono {
+  overflow-wrap: anywhere;
+}
+
+.chapter-ocr-toggle {
+  white-space: nowrap;
+}
+
+/* 展开行：去掉内边距让卡片贴满整行，卡片自身留出与表格一致的呼吸空间。 */
+.cd-table tr.chapter-ocr-row-panel > td {
+  padding: 0;
+  background: var(--bg);
+  /* `.cd-table td` 全局是 nowrap：展开的卡片必须恢复换行，否则长文案会撑宽表格。 */
+  white-space: normal;
+}
+
+/* 时间轴和拆分表格只在自己的区域内滚动，避免把文件列表和分集资料一起撑宽。 */
+.chapter-ocr-row-panel :is(.mkv-split, .chapter-ocr) {
+  contain: inline-size;
+}
+
+.chapter-ocr-row-panel .chapter-ocr {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 0;
+  padding: 12px 14px 14px;
+  border-top: none;
+  white-space: normal;
+}

@@ -1,0 +1,142 @@
+/* 输入、限定条件、提交共用一个实色表面。清空键始终占位，切换时文字不会移位。 */
+.bs-search {
+  container: search-bar / inline-size;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px;
+  min-width: 0;
+  padding: 3px;
+  border: 1px solid var(--field-edge);
+  border-radius: 11px;
+  background: var(--field-fill);
+  box-shadow: var(--control-shadow);
+  color: var(--text-muted);
+}
+
+.bs-command-row > .bs-search { flex: 1 1 320px; }
+.bs-search:hover { border-color: var(--border-strong); }
+.bs-search:focus-within {
+  border-color: var(--action);
+  background: var(--field-focus);
+  box-shadow: var(--focus-halo);
+}
+
+.bs-search-query {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex: 1 1 130px;
+}
+.bs-search-lens {
+  position: absolute;
+  inset-inline-start: 8px;
+  color: var(--field-placeholder);
+  pointer-events: none;
+}
+.bs-search-query:focus-within .bs-search-lens { color: var(--laser); }
+
+.bs-search :is(input[type="search"], input[type="text"], select):is(:enabled, :disabled) {
+  min-width: 0;
+  min-height: 28px;
+  margin: 0;
+  padding-block: 3px;
+  border: 0;
+  border-radius: 7px;
+  background-color: transparent;
+  box-shadow: none;
+  font-size: 13px;
+}
+.bs-search .bs-search-query input[type="search"] {
+  flex: 1;
+  padding-inline: 31px 28px;
+}
+.bs-search input[type="search"]::-webkit-search-cancel-button { display: none; }
+
+.bs-search-clear {
+  position: absolute;
+  inset-inline-end: 0;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  padding: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.bs-search-clear:enabled:hover { color: var(--text); }
+.bs-search-clear:disabled { opacity: .5; pointer-events: none; }
+.bs-search-clear[aria-hidden="true"] { opacity: 0; }
+.bs-search-options {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 2px;
+}
+.bs-search-options::before {
+  content: "";
+  flex: none;
+  height: 16px;
+  margin-inline-end: 2px;
+  border-inline-start: 1px solid var(--control-border);
+}
+.bs-search .bs-search-options select:enabled {
+  color: var(--text);
+  font-weight: 500;
+  padding-inline-start: 9px;
+}
+.bs-search .bs-search-options input[type="text"] {
+  width: 98px;
+  padding-inline: 7px;
+  font-variant-numeric: tabular-nums;
+}
+.bs-search .bs-search-options :is(input, select):enabled:hover { background-color: var(--bg-hover); }
+.bs-search .bs-search-options :is(input, select):focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.bs-search-submit {
+  margin-inline-start: auto;
+  flex: none;
+  min-height: 28px;
+  min-width: 57px;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 7px;
+  color: var(--laser-dim);
+  background: var(--laser-soft);
+  font: 600 13px/1.4 var(--ui-font);
+  cursor: pointer;
+}
+.bs-search-submit:enabled:hover { background: var(--selection); }
+.bs-search-submit:disabled { background: transparent; color: var(--disabled-ink); cursor: default; }
+.bs-search[aria-busy="true"] .bs-search-submit { color: var(--laser); }
+
+@container search-bar (max-width: 398px) {
+  .bs-search-query { flex-basis: 100%; }
+  .bs-search-options { max-width: calc(100% - 60px); }
+  .bs-search-options::before { display: none; }
+}
+
+@media (forced-colors: active) {
+  .bs-search:focus-within { outline: 2px solid Highlight; }
+  .bs-search-submit { border: 1px solid ButtonText; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .bs-search { transition: background-color 140ms, border-color 140ms, box-shadow 200ms var(--ease-out); }
+  .bs-search-lens { transition: color 130ms, scale 250ms var(--spring-press); }
+  .bs-search-query:focus-within .bs-search-lens { scale: 1.08; }
+  .bs-search .bs-search-clear {
+    transition: color 130ms, opacity 200ms var(--ease-out), transform 250ms var(--ease-out),
+      scale 250ms var(--button-spring, var(--spring-press));
+  }
+  .bs-search .bs-search-clear[aria-hidden="true"] {
+    transform: translateX(6px) scale(.4);
+    transition-duration: 130ms, 125ms, 200ms, 200ms;
+  }
+}

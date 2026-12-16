@@ -1,0 +1,22 @@
+[package]
+name = "blushift-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "Blushift shared pure-Rust core: platform, disc source, capabilities, chapters, headless rules and CLI"
+authors = ["blushift contributors"]
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+# Read-only Windows installer discovery (`platform/tools.rs`). Windows-only and read-only:
+# only `RegKey::open_subkey`/`get_value` are used; Linux builds do not compile it.
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+
+[lints.rust]
+unsafe_code = "forbid"

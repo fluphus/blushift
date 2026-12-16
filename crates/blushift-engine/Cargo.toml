@@ -1,0 +1,45 @@
+[package]
+name = "blushift-engine"
+version = "0.1.0"
+edition = "2024"
+description = "Blushift unified runtime kernel (MakeMKV, EAC/CTDB/RS CD, Headless V2, WebUI, CLI, chapters, metadata, PS3) — zero Tauri/GTK/WebKit/Archive"
+authors = ["blushift contributors"]
+license = "GPL-3.0-or-later"
+publish = false
+
+[features]
+default = ["ocr"]
+# Pure-Rust PaddleOCR (PP-OCRv6 small via tract-onnx). Disable for smaller server builds.
+ocr = ["dep:pure-onnx-ocr"]
+
+[dependencies]
+blushift-core = { path = "../blushift-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.10"
+sha2 = "0.11.2"
+base64 = "0.22"
+ring = "0.17"
+ureq = "=3.5.2"
+zip = { version = "9.8.2", default-features = false, features = ["deflate"] }
+aes = "0.9.4"
+atlas-udf = "=26.0.2-a"
+atlas-fs-core = "=26.0.2-a"
+image = "0.25"
+pure-onnx-ocr = { version = "0.3.2", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+
+# Read only the pinned MKVToolNix portable archive for the current platform.
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+sevenz-rust2 = { version = "0.28", default-features = false }
+
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dev-dependencies]
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["compress"] }
+
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+backhand = { version = "0.25.5", default-features = false, features = ["gzip"] }
+
+[dev-dependencies]
+atlas-udf = { version = "=26.0.2-a", features = ["test-util"] }

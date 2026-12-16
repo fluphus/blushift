@@ -1,0 +1,108 @@
+Blushift — Optical disc playback / ripping suite
+Copyright (C) 2026 blushift contributors
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along with
+this program (see LICENSE). If not, see <https://www.gnu.org/licenses/>.
+
+Source code availability
+------------------------
+Blushift is distributed in GPL-compliant form together with its complete
+corresponding source code. Each released binary is built from a specific commit
+and the same release directory / release page provides the exact source archive
+for that build:
+
+  blushift-<version>-source.zip        complete corresponding source, exported
+                                        with `git archive` from the build commit
+                                        (app/, docs/, tools/, LICENSE, NOTICE,
+                                        Cargo.lock, package-lock.json, deps-lock)
+  blushift-<version>-source.zip.sha256  SHA-256 checksum of the archive
+  blushift-<version>-SOURCE-OFFER.txt  written offer (GPL-3.0-or-later section 6)
+  blushift-<version>-source.meta.json  version / commit / size / SHA256 evidence
+
+The offline installer ships that archive inside the payload at
+  <install>\data\deps\source\blushift-<version>-source.zip
+together with its .sha256, GPL-SOURCE-OFFER.txt and LICENSE/NOTICE. The thin
+installer ships <install>\data\source\{LICENSE,NOTICE,GPL-SOURCE-OFFER.txt}; its
+archive is published next to the installer (same release directory). If you
+received a binary without the corresponding source, the distributor offers to
+supply it for at least three years from the date of distribution on the same
+medium or network location; contact the distributor identified on the release
+page, or use the same version tag / commit in the public source repository.
+
+Third-party components
+----------------------
+Blushift bundles or invokes third-party components under their own licenses.
+Full license texts and source-offer information are included in the offline
+package's OFFLINE-NOTICES.txt, in docs/DEPENDENCIES.md and in the source
+archive's THIRD-PARTY-SOURCES.md (upstream source URLs for every component),
+including:
+  - mpv (GPL-2.0-or-later / LGPL-2.1-or-later components) and its BD-J support;
+  - Eclipse Temurin JRE 8 (GPL-2.0 with Classpath Exception);
+  - cyanrip and libcdio/libcdio-paranoia/cdparanoia (GPL/LGPL), with sources;
+  - FLAC (GPL-2.0-or-later / LGPL / BSD);
+  - Tauri, React and other Rust/JS dependencies under their respective licenses.
+
+Upstream source packages (mpv/FFmpeg, Temurin JRE, libbluray, cyanrip with its
+statically linked libcdio/libcdio-paranoia and MSYS2 build scripts, FLAC) must be
+offered from the same release channel by the distributor; the existing
+cyanrip/libcdio source-offer material in tools/packaging/archive-sources.ps1 and
+OFFLINE-NOTICES.txt is retained.
+
+CTDB / CUETools
+---------------
+CTDB parity repair support is derived from CUETools:
+Copyright (C) 2008-2024 Gregory S. Chudov and CUETools contributors.
+CUETools is licensed under GPL-2.0-or-later; the derived portions in Blushift
+are distributed under GPL-3.0-or-later as permitted by that license, with
+attribution retained. See CUETools upstream for original source.
+
+CD secure ripping / EAC-style log
+----------------------------------------
+CD secure-ripping behavior and EAC-style log field semantics in Blushift are
+informed by (behavior/field facts only; no upstream source code was copied):
+  - whipper, GPL-3.0-or-later, Copyright (C) whipper-team contributors
+    (test&copy CRC consistency, track quality, read-offset >587 warning,
+    EAC log field set);
+  - CUETools / CUERipper, GPL-2.0-or-later, Copyright (C) 2008-2024
+    Gregory S. Chudov and CUETools contributors (secure-rip test&copy
+    semantics, "Offsetted by N" offset-report semantics, log fields);
+  - fre:ac, GPL-2.0-or-later, Copyright (C) fre:ac contributors
+    (AccurateRip v1/v2 first/last-track 5-sector skip semantics, re-derived
+    and already implemented in crates/blushift-engine/src/cd/crc.rs);
+  - cyanrip, LGPL-2.1-or-later, invoked only as a separate executable
+    (its -Z repeat-rip output is parsed as a CLI behavior).
+These portions are distributed under GPL-3.0-or-later as permitted by the
+upstream licenses.
+
+MakeMKV / libmmbd, WebView2 and other components that are not redistributed
+are not part of this source distribution and remain subject to their own
+licenses and terms.
+
+EAC reference-disc offset calibration data
+------------------------------------------
+Blushift includes 911 entries from the Exact Audio Copy (EAC) 1.8 reference
+disc table. The data includes disc identifiers, 32-byte PCM fingerprints,
+titles and barcodes. The calibration algorithm was implemented in Rust.
+No EAC program code is included.
+
+  crates/blushift-engine/data/EAC-REFERENCE-DISCS.csv
+  crates/blushift-engine/data/EAC-REFERENCE-DISCS.README.md
+  crates/blushift-engine/src/cd/eac_reference.rs
+
+Exact Audio Copy is Copyright (C) Andre Wiethoff. The GPL license for
+Blushift does not grant rights to redistribute the EAC data. Separate
+permission for redistribution of the table has not been established.
+Review these rights before distributing the table or a binary containing it.
+
+The data README records its provenance, checksum and format. The configurable
+reference zero point is experimental. Validate results against an independent
+source before applying a correction.

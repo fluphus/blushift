@@ -1,0 +1,43 @@
+[package]
+name = "blushift-linux-headless"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+description = "Blushift Linux headless server & unified CLI (zero GTK/WebKit/X11; full WebUI + Headless V2 + EAC/CTDB/RS + CLI via blushift-engine)"
+authors = ["blushift contributors"]
+license = "GPL-3.0-or-later"
+publish = false
+
+# Thin Linux server/CLI shell over the unified runtime kernel.
+#
+# All behavior lives in `crates/blushift-engine` (compiled into this binary):
+# embedded React WebUI, Headless V2 (`serve`/`daemon`), `drives`, `cd probe`,
+# MakeMKV, EAC/AccurateRip/CTDB/RS CD engine, chapter/split/OCR, metadata, PS3,
+# and the unified Agent-first CLI. `crates/blushift-core` is re-exported for the
+# platform layer. There is intentionally NO Tauri/GTK/WebKit/X11/WebView2 link.
+[dependencies]
+blushift-core = { path = "../crates/blushift-core" }
+blushift-engine = { path = "../crates/blushift-engine" }
+serde_json = "1"
+
+[lib]
+name = "blushift_linux_headless"
+path = "src/lib.rs"
+
+[[bin]]
+name = "blushift-linux-headless"
+path = "src/main.rs"
+
+# Static release binary: size first (native glibc by default; musl static via
+# `.cargo/config.toml`, which also needs a musl-capable C toolchain for `ring`).
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# This crate itself must contain zero unsafe code. The engine owns the only
+# platform FFI it needs; `forbid` cannot be relaxed by module-level allows.
+[lints.rust]
+unsafe_code = "forbid"

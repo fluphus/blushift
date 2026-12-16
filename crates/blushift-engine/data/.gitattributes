@@ -1,0 +1,4 @@
+# R113：EAC 911 参考盘数据资产必须按来源字节原样保存。
+# 该 CSV 的 SHA-256 由 cd::eac_reference 单测钉死（含 UTF-8 BOM 与 CRLF），
+# 因此禁止 Git 的换行规范化（core.autocrlf / eol 转换），否则内容哈希会变。
+EAC-REFERENCE-DISCS.csv -text

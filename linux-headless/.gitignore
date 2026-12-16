@@ -1,0 +1,2 @@
+# 独立 crate 构建产物：不要提交 target/（musl/glibc 构建、测试临时文件）
+/target/

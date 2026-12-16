@@ -1,0 +1,516 @@
+{
+  "schema": 1,
+  "catalogVersion": 2026121501,
+  "releaseChannel": "stable",
+  "generatedAt": "2026-12-15T13:10:00Z",
+  "expiresAt": "2027-06-12T22:46:00Z",
+  "notes": "Blushift 依赖单一真值源（R67/L1）。Rust 侧 app/src-tauri/src/deps/manifest.rs 用 include_str! 编译进二进制；tools/packaging/*.ps1 直接读取本文件。升级依赖必须改这里并同步 docs/DEPENDENCIES.md。mirror 条目默认 enabled=false（占位）：运营方部署不可变自建镜像（内容寻址路径）后把 enabled 改为 true 并重新打包，详见 docs/DEPENDENCIES.md §7。R75 起每个组件的官方获取入口记录在 links（vendorPage/downloadPage/downloadUrl/checksumUrl/notes），不随包分发的外部工具（MakeMKV/WebView2）记录在同级 vendorLinks；运行期只允许打开本文件中经 HTTPS + 域名白名单校验的 URL（deps/vendor.rs），不接受前端传入任意 URL，也不自动下载/静默安装。",
+  "vendorLinks": {
+    "makemkv": {
+      "displayName": "MakeMKV（外部商业软件，不随包分发）",
+      "vendorPage": "https://www.makemkv.com/download/",
+      "downloadPage": "https://www.makemkv.com/download/",
+      "downloadUrl": "https://www.makemkv.com/download/Setup_MakeMKV_v2.0.0.exe",
+      "checksumUrl": "https://www.makemkv.com/download/makemkv-sha-2.0.0.txt",
+      "notes": "官方下载页；beta 试用 60 天、安装需管理员权限；商业软件 EULA（Blushift 不随包分发、不自动下载、不静默安装，必须由用户手动下载安装）。直链/校验文件按 2026-11-29 记录，官方站点升级版本后可能失效 —— 优先使用官方页面手动下载。"
+    },
+    "webview2": {
+      "displayName": "WebView2 Runtime（系统组件，不随包分发）",
+      "vendorPage": "https://developer.microsoft.com/microsoft-edge/webview2/",
+      "downloadPage": "https://developer.microsoft.com/microsoft-edge/webview2/",
+      "notes": "WebView2 Evergreen Runtime 由微软维护；Blushift 安装器使用 downloadBootstrapper（缺组件时联网下载引导），应用运行期只读探测版本、不安装。离线机器可先安装 Evergreen Standalone Installer，或由部署方改 tauri.conf offlineInstaller 重新打包（详见 docs/PACKAGING.md §10.1）。"
+    }
+  },
+  "components": {
+    "redumper-win-x64": {
+      "componentId": "redumper",
+      "version": "b779",
+      "displayName": "redumper（PS1 / PS2 光盘备份，可选）",
+      "links": {
+        "vendorPage": "https://github.com/superg/redumper",
+        "downloadPage": "https://github.com/superg/redumper/releases/tag/b779"
+      },
+      "acquisition": "online-archive",
+      "urls": [
+        {
+          "url": "https://github.com/superg/redumper/releases/download/b779/redumper-b779-windows-x64.zip",
+          "role": "upstream",
+          "enabled": true
+        }
+      ],
+      "size": 813726,
+      "sha256": "30c6d4c474244036338f16df306db6b81d54c8b9add937b7d9c32a359d5d853f",
+      "target": "redumper/b779",
+      "license": "GPL-3.0",
+      "sourceUrls": [
+        "https://github.com/superg/redumper/tree/a0c7d81f1e2097b6aae0cee8e40319bcc01326d6",
+        "https://github.com/superg/redumper/archive/a0c7d81f1e2097b6aae0cee8e40319bcc01326d6.tar.gz",
+        "https://github.com/superg/redumper/blob/a0c7d81f1e2097b6aae0cee8e40319bcc01326d6/LICENSE"
+      ],
+      "sourceArchiveUrl": "https://github.com/superg/redumper/archive/a0c7d81f1e2097b6aae0cee8e40319bcc01326d6.tar.gz",
+      "pinnedBinaries": {
+        "redumper.exe": "0c4b508bae8a4e5cfeaed1520de52246f3c67185976ca1105debdeb3140eb500"
+      },
+      "files": [
+        "bin/redumper.exe=>redumper.exe"
+      ],
+      "requiredFiles": [
+        "redumper.exe"
+      ],
+      "note": "PS1 / PS2 光盘备份可选。官方 ZIP 仅含主程序，许可全文见对应源码的 LICENSE。执行前仍需预演和确认。"
+    },
+    "redumper-linux-x64": {
+      "componentId": "redumper",
+      "version": "b779",
+      "displayName": "redumper（PS1 / PS2 光盘备份，可选）",
+      "links": {
+        "vendorPage": "https://github.com/superg/redumper",
+        "downloadPage": "https://github.com/superg/redumper/releases/tag/b779"
+      },
+      "acquisition": "online-archive",
+      "urls": [
+        {
+          "url": "https://github.com/superg/redumper/releases/download/b779/redumper-b779-linux-x64.zip",
+          "role": "upstream",
+          "enabled": true
+        }
+      ],
+      "size": 1848603,
+      "sha256": "eea43366b83a46c9e7f0734daceaced29446950a96c33f510f4303803dbd2e70",
+      "target": "redumper/b779",
+      "license": "GPL-3.0",
+      "sourceUrls": [
+        "https://github.com/superg/redumper/tree/a0c7d81f1e2097b6aae0cee8e40319bcc01326d6",
+        "https://github.com/superg/redumper/archive/a0c7d81f1e2097b6aae0cee8e40319bcc01326d6.tar.gz",
+        "https://github.com/superg/redumper/blob/a0c7d81f1e2097b6aae0cee8e40319bcc01326d6/LICENSE"
+      ],
+      "sourceArchiveUrl": "https://github.com/superg/redumper/archive/a0c7d81f1e2097b6aae0cee8e40319bcc01326d6.tar.gz",
+      "pinnedBinaries": {
+        "redumper": "d53c0d6e88db4107e6feb93cb41588983f1cbd8c576e77aa9c9313ca2d0125dd"
+      },
+      "files": [
+        "bin/redumper=>redumper"
+      ],
+      "requiredFiles": [
+        "redumper"
+      ],
+      "note": "PS1 / PS2 光盘备份可选。官方 ZIP 仅含主程序，许可全文见对应源码的 LICENSE。执行前仍需预演和确认。"
+    },
+    "mkvtoolnix-win-x64": {
+      "componentId": "mkvtoolnix",
+      "version": "104.0",
+      "displayName": "MKVToolNix 104.0（mkvmerge / mkvpropedit，可选）",
+      "links": {
+        "vendorPage": "https://mkvtoolnix.download/",
+        "downloadPage": "https://mkvtoolnix.download/downloads.html#windows",
+        "downloadUrl": "https://mkvtoolnix.download/windows/releases/104.0/mkvtoolnix-64-bit-104.0.7z",
+        "checksumUrl": "https://mkvtoolnix.download/windows/releases/104.0/sha256sums.txt",
+        "notes": "官方 Windows x64 便携 7z，支持 Windows 10 / Server 2016 及更高版本。"
+      },
+      "acquisition": "online-archive",
+      "urls": [
+        {
+          "url": "https://mkvtoolnix.download/windows/releases/104.0/mkvtoolnix-64-bit-104.0.7z",
+          "role": "upstream",
+          "enabled": true
+        }
+      ],
+      "size": 31729854,
+      "sha256": "4d14b615819d2e106893d68114e45f7bbe8092dcb4c7c3599a0c0a52313321a9",
+      "target": "mkvtoolnix/104.0",
+      "license": "GPL-2.0-only",
+      "sourceUrls": [
+        "https://mkvtoolnix.download/source.html",
+        "https://mkvtoolnix.download/sources/mkvtoolnix-104.0.tar.xz"
+      ],
+      "sourceArchiveUrl": "https://mkvtoolnix.download/sources/mkvtoolnix-104.0.tar.xz",
+      "pinnedBinaries": {
+        "mkvmerge.exe": "e95ad4c93fc8a070ba7e0f2da070c65b2dd98f9660569f3edea717416fb34c4e",
+        "mkvpropedit.exe": "85cf5ef92f81e456aa86687e035d8f469b200717aee0555e1c36a8a241fa7883",
+        "COPYING.txt": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
+        "README.txt": "6a6fdfd164b9cfc0f3f12f649e3ba39fe1c91a04012e5af9f28a729fd5655b3f",
+        "licenses/Boost-1.0.txt": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566",
+        "licenses/CC-BY-3.0.txt": "e6bc9e9c474700b708f568bac9e5a8a9bcb2b1dad53442f5ba449fcb848b8e76",
+        "licenses/LGPL-2.1.txt": "dc626520dcd53a22f727af3ee42c770e56c97a64fe3adb063799d8ab032fe551",
+        "licenses/LGPL-3.0.txt": "da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768",
+        "licenses/QtWaitingSpinner-MIT.txt": "8068e9fe38aed477c935df18d6b0d234b8e938e530ea182fb262e970e8824f6c",
+        "licenses/nlohmann-json-MIT.txt": "50be9457e5c9faaba5e60d9c73f8eabe9e0737a2d9c3e58357d856661862c18e",
+        "licenses/pugixml-MIT.txt": "ee495f34aeff0c578a99f3350a2050d4e5860d27b2004c03c384a594fa2b0a7a"
+      },
+      "files": [
+        "mkvtoolnix/mkvmerge.exe=>mkvmerge.exe",
+        "mkvtoolnix/mkvpropedit.exe=>mkvpropedit.exe",
+        "mkvtoolnix/doc/COPYING.txt=>COPYING.txt",
+        "mkvtoolnix/doc/README.txt=>README.txt",
+        "mkvtoolnix/doc/licenses/Boost-1.0.txt=>licenses/Boost-1.0.txt",
+        "mkvtoolnix/doc/licenses/CC-BY-3.0.txt=>licenses/CC-BY-3.0.txt",
+        "mkvtoolnix/doc/licenses/LGPL-2.1.txt=>licenses/LGPL-2.1.txt",
+        "mkvtoolnix/doc/licenses/LGPL-3.0.txt=>licenses/LGPL-3.0.txt",
+        "mkvtoolnix/doc/licenses/QtWaitingSpinner-MIT.txt=>licenses/QtWaitingSpinner-MIT.txt",
+        "mkvtoolnix/doc/licenses/nlohmann-json-MIT.txt=>licenses/nlohmann-json-MIT.txt",
+        "mkvtoolnix/doc/licenses/pugixml-MIT.txt=>licenses/pugixml-MIT.txt"
+      ],
+      "requiredFiles": [
+        "mkvmerge.exe",
+        "mkvpropedit.exe",
+        "COPYING.txt"
+      ],
+      "note": "按需从官方便携包提取两个 CLI 及许可文件，仅以独立进程调用。不随应用分发。再分发须附许可及对应源码，包括第三方依赖。"
+    },
+    "mkvtoolnix-linux-x64": {
+      "componentId": "mkvtoolnix",
+      "version": "104.0",
+      "displayName": "MKVToolNix 104.0（mkvmerge / mkvpropedit，可选）",
+      "links": {
+        "vendorPage": "https://mkvtoolnix.download/",
+        "downloadPage": "https://mkvtoolnix.download/downloads.html#appimage",
+        "downloadUrl": "https://mkvtoolnix.download/appimage/MKVToolNix_GUI-104.0-x86_64.AppImage",
+        "checksumUrl": "https://mkvtoolnix.download/appimage/MKVToolNix_GUI-104.0-x86_64.AppImage.zsync",
+        "notes": "官方 Linux x64 AppImage。上游 zsync 提供大小及 SHA-1，锁文件另固定实测 SHA-256。"
+      },
+      "acquisition": "online-archive",
+      "urls": [
+        {
+          "url": "https://mkvtoolnix.download/appimage/MKVToolNix_GUI-104.0-x86_64.AppImage",
+          "role": "upstream",
+          "enabled": true
+        }
+      ],
+      "size": 62771176,
+      "sha256": "17bb380878322e33fa4a80a8f7129c7ddbdc51769ac5e856f22a7c8fb4229a6a",
+      "target": "mkvtoolnix/104.0",
+      "license": "GPL-2.0-only",
+      "sourceUrls": [
+        "https://mkvtoolnix.download/source.html",
+        "https://mkvtoolnix.download/sources/mkvtoolnix-104.0.tar.xz"
+      ],
+      "sourceArchiveUrl": "https://mkvtoolnix.download/sources/mkvtoolnix-104.0.tar.xz",
+      "pinnedBinaries": {
+        "mkvmerge": "9ea15cc1cd771af2e54e6a983b870264e2414ec2d1fc9d8a5667e1e77e4cd203",
+        "mkvpropedit": "9ea15cc1cd771af2e54e6a983b870264e2414ec2d1fc9d8a5667e1e77e4cd203",
+        "usr/bin/mkvmerge": "ee2d258cb43bf19b52101f429091a38217e542cee29a9722523a1c88e8fccb99",
+        "usr/bin/mkvpropedit": "27c092e57190dd3fdc562fe15f453f05d41446f1a8dbdd4f5efe61024116f686",
+        "usr/lib/libFLAC.so.8": "fe38be45263368b5103c2d32f879c64cb6c410a7d4e935e6e4a373e86749d358",
+        "usr/lib/libQt6Core.so.6": "1bf4d869aebd556e51eee1832f7ce534c219bfd5405b6a2e7999a4cd9293c134",
+        "usr/lib/libboost_atomic.so.1.85.0": "831518b70605b60f3743023484a30982bebe2ab96072b5c1f311a70b6623b965",
+        "usr/lib/libboost_filesystem.so.1.85.0": "d932c9cf01d5a17411572b611fb86e9f8730bd95f51a1e2f291716e62540b0cd",
+        "usr/lib/libcmark.so.0.28.3": "b656b217a5b319c220198e73b82241b33c1cb2636cc5fa61bb89f0ee8a9cf4d5",
+        "usr/lib/libdvdread.so.4": "64e80fd6fc92a92ca62bab6a9f14a1923a590d3638fb3bd1b1e2525ac97ab1f4",
+        "usr/lib/libffi.so.6": "3a37023ae042c3a8c49f4f6bd2c3ab8a1977138ecd93c30bcc0f5edf78d15532",
+        "usr/lib/libglib-2.0.so.0": "95fd7f63c4dd3732620163733a03cfee4b823a333a4ea2a7e2fabf9b723aba81",
+        "usr/lib/libgnutls.so.30": "d61e6c0a2296e71384b947448bc545e4c1cd82e7c8b40b7b63bc58f758534fab",
+        "usr/lib/libgthread-2.0.so.0": "cc3f53d323a167492d250d30f91cbc371c9d7215847eb8a4ad92fa6c95ac3866",
+        "usr/lib/libhogweed.so.4": "cd4c53becbaddeebc0b6794084cb46449a98cd1dc7089c4a457b533e810d8401",
+        "usr/lib/libicudata.so.56": "2860f210ddd5363c13aa941c4ff4838bcbfa35b4f3afde5cfc424406dd712d4e",
+        "usr/lib/libicui18n.so.56": "5ecff006af5dfa3c0fce2fa29e2e579aa4439085753f18b927a0e44155827ab6",
+        "usr/lib/libicuuc.so.56": "9ee010e3cfda386831f158630ae53c57a311541800dc7e03151cd299713f6383",
+        "usr/lib/libidn2.so.0": "2f4a5893128a6142cc1c88442154ba2e2bf82f383bd25c91afbd1509837cf1ce",
+        "usr/lib/libnettle.so.6": "37944285dc38aa729c0cbfa08c5b94e301701152db772e1577bc784501f15538",
+        "usr/lib/libogg.so.0": "f16c849e3c2ac5e2f5893bae5354fd2a1c89869068edb84063281f98dbf98a6c",
+        "usr/lib/libp11-kit.so.0": "ac9dcd7e6ab7452bf8ee4ecfd36bd927a5812e7aa408fc766936ef02ad379610",
+        "usr/lib/libpcre.so.1": "0dd207b5a53568bd542da93dc1816f6fd1aca35817692467ac697b662512c616",
+        "usr/lib/libtasn1.so.6": "ca03aa5eacd1e157e0a5c7e5d87789225bc6b3095ca0e180f2aba2452990974c",
+        "usr/lib/libunistring.so.2": "05abdd40665a0f8759c91d19e0e5f4aa437002ab76aa9f9a3a790cdf47a34802",
+        "usr/lib/libvorbis.so.0": "96eafd6a4d71a8f104f499002c84362d9dafd69b1987679e7a3a66633c674899",
+        "COPYING.txt": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643"
+      },
+      "files": [
+        "usr/bin/mkvmerge",
+        "usr/bin/mkvpropedit",
+        "usr/lib/libFLAC.so.8",
+        "usr/lib/libQt6Core.so.6",
+        "usr/lib/libboost_atomic.so.1.85.0",
+        "usr/lib/libboost_filesystem.so.1.85.0",
+        "usr/lib/libcmark.so.0.28.3",
+        "usr/lib/libdvdread.so.4",
+        "usr/lib/libffi.so.6",
+        "usr/lib/libglib-2.0.so.0",
+        "usr/lib/libgnutls.so.30",
+        "usr/lib/libgthread-2.0.so.0",
+        "usr/lib/libhogweed.so.4",
+        "usr/lib/libicudata.so.56",
+        "usr/lib/libicui18n.so.56",
+        "usr/lib/libicuuc.so.56",
+        "usr/lib/libidn2.so.0",
+        "usr/lib/libnettle.so.6",
+        "usr/lib/libogg.so.0",
+        "usr/lib/libp11-kit.so.0",
+        "usr/lib/libpcre.so.1",
+        "usr/lib/libtasn1.so.6",
+        "usr/lib/libunistring.so.2",
+        "usr/lib/libvorbis.so.0"
+      ],
+      "requiredFiles": [
+        "mkvmerge",
+        "mkvpropedit",
+        "usr/bin/mkvmerge",
+        "usr/bin/mkvpropedit",
+        "COPYING.txt"
+      ],
+      "note": "按需从官方 AppImage 提取两个 CLI 及所需动态库，以独立进程调用，无需 FUSE。需 x86-64 glibc 2.28+、/bin/sh、zlib、GMP 和 GCC / C++ 运行库。不随应用分发。再分发须附许可及对应源码，包括第三方依赖。"
+    },
+    "mpv": {
+      "version": "0.42.0",
+      "displayName": "mpv 0.42.0（full，含 libbluray 1.5.1 / FFmpeg / libdvdcss）",
+      "links": {
+        "vendorPage": "https://mpv.io/",
+        "downloadPage": "https://github.com/mpv-player/mpv/releases/tag/v0.42.0",
+        "notes": "mpv 官方站点；Windows full 构建由 mpv-player 官方 Release 提供。"
+      },
+      "acquisition": "online-archive",
+      "urls": [
+        {
+          "url": "https://github.com/mpv-player/mpv/releases/download/v0.42.0/mpv-v0.42.0-x86_64-w64-mingw32-full.zip",
+          "role": "upstream",
+          "enabled": true
+        },
+        {
+          "url": "https://deps.blushift.example/sha256/c7/c7d4ff6a67dd33659f71d81efa56335fea2213c7522fd67235f3abf0d9ea1dbd/mpv-v0.42.0-x86_64-w64-mingw32-full.zip",
+          "role": "mirror",
+          "enabled": false
+        }
+      ],
+      "size": 65699428,
+      "sha256": "c7d4ff6a67dd33659f71d81efa56335fea2213c7522fd67235f3abf0d9ea1dbd",
+      "target": "mpv/0.42.0",
+      "targetRoot": "deps",
+      "license": "GPL-2.0-or-later",
+      "sourceUrls": [
+        "https://github.com/mpv-player/mpv/releases/tag/v0.42.0",
+        "https://github.com/mpv-player/mpv/archive/refs/tags/v0.42.0.tar.gz"
+      ],
+      "sourceArchiveUrl": "https://github.com/mpv-player/mpv/archive/refs/tags/v0.42.0.tar.gz",
+      "pinnedBinaries": {
+        "mpv.exe": "dd3e3adb8987bf88fc26d5f7d9cf9b5b096980f86b63698c3b1e2f34c654fe3b",
+        "mpv.com": "cd6ae61a2d057b3bb272e7040a9c79552450b242da88e9cbb47aad0ed747c888",
+        "libbluray-j2se-1.5.1.jar": "82d2235e405adfb6e2392d71f280087c1381d2ad7a54426c4c965144666b8c64",
+        "libbluray-awt-j2se-1.5.1.jar": "6783365f9766f08c0a16e478629ecb9638c0ce50e6624bb4a7ebd7dc59559383",
+        "LICENSE.GPL": "edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6"
+      },
+      "files": [],
+      "requiredFiles": [
+        "mpv.exe",
+        "libbluray-j2se-1.5.1.jar",
+        "libbluray-awt-j2se-1.5.1.jar"
+      ],
+      "note": "官方 full 构建（含 libbluray 1.5.1 与 BD-J jar）；保持独立进程调用。自建镜像分发时须在同一发布页/桶内提供 mpv 及其静态依赖（FFmpeg/libdvdcss/libdvdread/libdvdnav）的对应源码归档（docs/DEPENDENCIES.md §7）。"
+    },
+    "jre8": {
+      "version": "8u512",
+      "displayName": "Temurin 8u512-b09 JRE x64",
+      "links": {
+        "vendorPage": "https://adoptium.net/",
+        "downloadPage": "https://adoptium.net/temurin/releases/?version=8",
+        "notes": "Eclipse Adoptium 官方站点/Release 页；固定版本资产见 urls[]。"
+      },
+      "acquisition": "online-archive",
+      "urls": [
+        {
+          "url": "https://github.com/adoptium/temurin8-binaries/releases/download/jdk8u512-b09/OpenJDK8U-jre_x64_windows_hotspot_8u512b09.zip",
+          "role": "upstream",
+          "enabled": true
+        },
+        {
+          "url": "https://deps.blushift.example/sha256/ae/ae1ae12f817d7735477c6555107eece73854da0654da69077309ef9bff0b78bf/OpenJDK8U-jre_x64_windows_hotspot_8u512b09.zip",
+          "role": "mirror",
+          "enabled": false
+        }
+      ],
+      "size": 40124908,
+      "sha256": "ae1ae12f817d7735477c6555107eece73854da0654da69077309ef9bff0b78bf",
+      "target": "jre8/8u512",
+      "targetRoot": "deps",
+      "license": "GPL-2.0-with-classpath-exception",
+      "sourceUrls": [
+        "https://github.com/adoptium/temurin8-binaries/releases/tag/jdk8u512-b09"
+      ],
+      "sourceArchiveUrl": "https://github.com/adoptium/temurin8-binaries/releases/tag/jdk8u512-b09",
+      "pinnedBinaries": {
+        "bin/java.exe": "9be0cba392c90e909ce74de0cb7fb34a139af9c86b7abf8adb95371585a28bcc",
+        "bin/server/jvm.dll": "d6ff444ee916c4f0aa6039fdf6edf0636118f0706dfdd6fc2a45d81119476b2f"
+      },
+      "files": [],
+      "requiredFiles": [
+        "bin/java.exe",
+        "bin/server/jvm.dll"
+      ],
+      "note": "Adoptium Temurin 8u512（jdk8u512-b09）x64 JRE；仅对 mpv 子进程注入 JAVA_HOME。离线包/自建镜像须同源提供 OpenJDK sources 归档。"
+    },
+    "libbluray-jar": {
+      "componentId": "mpv_libbluray_j2se",
+      "version": "1.5.1",
+      "displayName": "libbluray BD-J JAR 1.5.1",
+      "links": {
+        "vendorPage": "https://www.videolan.org/developers/libbluray.html",
+        "downloadPage": "https://download.videolan.org/pub/videolan/libbluray/1.5.1/",
+        "notes": "VideoLAN 官方 libbluray 页面与 1.5.1 发布目录；jar 随 mpv full 包提供，不单独下载。"
+      },
+      "acquisition": "from-archive",
+      "source": "mpv",
+      "urls": [],
+      "target": "mpv/0.42.0",
+      "targetRoot": "deps",
+      "license": "LGPL-2.1",
+      "sourceUrls": [
+        "https://code.videolan.org/videolan/libbluray/-/tree/1.5.1",
+        "https://download.videolan.org/pub/videolan/libbluray/1.5.1/"
+      ],
+      "sourceArchiveUrl": "https://download.videolan.org/pub/videolan/libbluray/1.5.1/libbluray-1.5.1.tar.bz2",
+      "pinnedBinaries": {
+        "libbluray-j2se-1.5.1.jar": "82d2235e405adfb6e2392d71f280087c1381d2ad7a54426c4c965144666b8c64",
+        "libbluray-awt-j2se-1.5.1.jar": "6783365f9766f08c0a16e478629ecb9638c0ce50e6624bb4a7ebd7dc59559383"
+      },
+      "files": [
+        "libbluray-j2se-1.5.1.jar",
+        "libbluray-awt-j2se-1.5.1.jar"
+      ],
+      "requiredFiles": [
+        "libbluray-j2se-1.5.1.jar",
+        "libbluray-awt-j2se-1.5.1.jar"
+      ],
+      "note": "随 mpv full zip 根目录一起解压，不单独下载（libbluray 自动发现同目录 jar）；必须与 mpv 内置 libbluray 1.5.1 严格同版。"
+    },
+    "libmmbd": {
+      "version": null,
+      "displayName": "LibMMBD 解密桥（跟随用户 MakeMKV）",
+      "links": {
+        "vendorPage": "https://www.makemkv.com/download/",
+        "notes": "LibMMBD 来自用户已安装的 MakeMKV 安装目录（不重分发、无固定哈希）；请先按官方页面安装/升级 MakeMKV，再在依赖页部署。"
+      },
+      "acquisition": "copy-from-user",
+      "source": "makemkv",
+      "urls": [],
+      "target": "mpv/0.42.0",
+      "targetRoot": "deps",
+      "license": "MakeMKV EULA（不重分发）",
+      "sourceUrls": [],
+      "pinnedBinaries": {},
+      "files": [
+        "libmmbd64.dll"
+      ],
+      "requiredFiles": [
+        "libmmbd64.dll"
+      ],
+      "note": "从用户 MakeMKV 安装目录复制 libmmbd64.dll；记录 MakeMKV 版本，升级后需重新部署。不随包分发、无固定哈希（不可哈希外部组件）。"
+    },
+    "keydb": {
+      "version": null,
+      "displayName": "KEYDB（可选社区数据）",
+      "links": {
+        "vendorPage": "https://fvonline-db.bplaced.net/",
+        "downloadPage": "https://fvonline-db.bplaced.net/fv_download.php?lang=eng",
+        "notes": "fvonline 社区日更库（无固定哈希、再分发许可不明确，不随包分发）；依赖页「更新 KEYDB」在线下载或从官方 zip 离线导入，只写 %APPDATA%\\aacs。"
+      },
+      "acquisition": "remote-data",
+      "urls": [
+        {
+          "url": "https://fvonline-db.bplaced.net/fv_download.php?lang=eng",
+          "role": "upstream",
+          "enabled": true
+        }
+      ],
+      "target": "keydb",
+      "targetRoot": "data",
+      "license": "社区数据（不随包分发）",
+      "sourceUrls": [],
+      "pinnedBinaries": {},
+      "files": [
+        "KEYDB.cfg"
+      ],
+      "requiredFiles": [],
+      "note": "用户手动触发的可选组件；302 到 /export/keydb_eng.zip，日更，无固定哈希（不可哈希外部数据）。"
+    },
+    "cyanrip": {
+      "version": "0.9.3.1",
+      "displayName": "cyanrip 0.9.3.1（CD 抓轨引擎）",
+      "links": {
+        "vendorPage": "https://github.com/cyanreg/cyanrip",
+        "downloadPage": "https://github.com/cyanreg/cyanrip/releases/tag/v0.9.3.1",
+        "notes": "cyanrip 上游仓库与 v0.9.3.1 Release；固定资产与源码归档见 urls[]/sourceUrls。"
+      },
+      "acquisition": "download",
+      "fileName": "cyanrip.exe",
+      "urls": [
+        {
+          "url": "https://github.com/cyanreg/cyanrip/releases/download/v0.9.3.1/cyanrip-win64.exe",
+          "role": "upstream",
+          "enabled": true
+        },
+        {
+          "url": "https://deps.blushift.example/sha256/ea/ea9075cad63ccecedfacefb8481c13b40d3ffb124a5c8c1bad7b408660a1c08d/cyanrip-win64.exe",
+          "role": "mirror",
+          "enabled": false
+        }
+      ],
+      "size": 8326656,
+      "sha256": "ea9075cad63ccecedfacefb8481c13b40d3ffb124a5c8c1bad7b408660a1c08d",
+      "target": "cyanrip/0.9.3.1",
+      "targetRoot": "deps",
+      "license": "GPL-3.0-or-later",
+      "sourceUrls": [
+        "https://github.com/cyanreg/cyanrip/releases/tag/v0.9.3.1"
+      ],
+      "sourceArchiveUrl": "https://github.com/cyanreg/cyanrip/releases/download/v0.9.3.1/cyanrip-src-v0.9.3.1.tar.gz",
+      "buildUrl": "https://github.com/cyanreg/cyanrip/blob/v0.9.3.1/.github/workflows/main.yml",
+      "pinnedBinaries": {
+        "cyanrip.exe": "ea9075cad63ccecedfacefb8481c13b40d3ffb124a5c8c1bad7b408660a1c08d"
+      },
+      "files": [],
+      "requiredFiles": [
+        "cyanrip.exe"
+      ],
+      "note": "官方 win64 单文件 exe（8,326,656 B），静态链接 libcdio 2.1.0 / libcdio-paranoia（GPLv3），整包按 GPL-3.0-or-later 分发；仅外部进程调用，不链接主程序。自建镜像/离线包须同源提供 cyanrip 源码包与 MSYS2 对应依赖源码（docs/DEPENDENCIES.md §7）。"
+    },
+    "flac": {
+      "version": "1.5.0",
+      "displayName": "flac 1.5.0（FLAC 编码器）",
+      "links": {
+        "vendorPage": "https://xiph.org/flac/",
+        "downloadPage": "https://xiph.org/flac/download.html",
+        "notes": "Xiph 官方项目页/下载页；固定版本资产见 urls[]，源码归档见 sourceUrls。"
+      },
+      "acquisition": "online-archive",
+      "urls": [
+        {
+          "url": "https://downloads.xiph.org/releases/flac/flac-1.5.0-win.zip",
+          "role": "upstream",
+          "enabled": true
+        },
+        {
+          "url": "https://deps.blushift.example/sha256/53/53f1500f0d6e7c61379d7fee50d4a9f7f504c650009506d9ba015530d76c0dde/flac-1.5.0-win.zip",
+          "role": "mirror",
+          "enabled": false
+        }
+      ],
+      "size": 1318000,
+      "sha256": "53f1500f0d6e7c61379d7fee50d4a9f7f504c650009506d9ba015530d76c0dde",
+      "target": "flac/1.5.0",
+      "targetRoot": "deps",
+      "license": "GPL-2.0-or-later",
+      "sourceUrls": [
+        "https://downloads.xiph.org/releases/flac/",
+        "https://downloads.xiph.org/releases/flac/flac-1.5.0.tar.xz"
+      ],
+      "sourceArchiveUrl": "https://downloads.xiph.org/releases/flac/flac-1.5.0.tar.xz",
+      "pinnedBinaries": {
+        "flac.exe": "ff23d9cbc11d18c02f262c3ee455830ea13fbe8d9876249f0bdf101e3ad66709",
+        "metaflac.exe": "4f1653fbfc88a2328f92eb9f856dcf0feb3b303b216d1b573a6d57b21a6e296f",
+        "libFLAC.dll": "f93499172875fc2c0df80b57086f32e3f39e835283952ee2a59a3d4ffb097644"
+      },
+      "files": [
+        "Win64/flac.exe=>flac.exe",
+        "Win64/metaflac.exe=>metaflac.exe",
+        "Win64/libFLAC.dll=>libFLAC.dll",
+        "COPYING.GPL=>COPYING.GPL",
+        "COPYING.Xiph=>COPYING.Xiph",
+        "AUTHORS=>AUTHORS"
+      ],
+      "requiredFiles": [
+        "flac.exe",
+        "metaflac.exe",
+        "libFLAC.dll"
+      ],
+      "note": "Xiph 官方 flac-1.5.0-win.zip：Win64/flac.exe + metaflac.exe + libFLAC.dll（exe 动态依赖该 DLL），并保留 COPYING.GPL/COPYING.Xiph；CLI 为 GPL-2.0-or-later，libFLAC 库为 BSD-3-Clause，仅外部进程调用。自建镜像/离线包须同源提供 flac-1.5.0.tar.xz。"
+    }
+  }
+}

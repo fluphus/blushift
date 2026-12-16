@@ -1,0 +1,63 @@
+[package]
+name = "blushift"
+version = "0.1.0"
+description = "Blushift - Blu-ray / UHD / DVD playback and ripping, CD audio ripping"
+authors = ["blushift contributors"]
+license = "GPL-3.0-or-later"
+edition = "2024"
+
+# 主二进制（Tauri 应用入口 = src/main.rs）。
+# 仓库同时包含 src/bin/blushift-drive-helper.rs（UAC 提权 helper）等辅助二进制；
+# 存在多个 bin 时 cargo 默认无法确定主程序，tauri build 会报
+# “failed to find main binary, make sure you have a `package > default-run`”，因此显式指定。
+default-run = "blushift"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+# The `_lib` suffix may seem redundant but it is necessary
+# to make the lib name unique and wouldn't conflict with the bin name.
+# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+name = "blushift_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# 统一领域核心（纯 Rust；platform / bd_source / capability / chapter / headless /
+# media_access / CLI）。桌面 GUI、WebUI、CLI 与 headless daemon 共用同一份实现，
+# 避免 app/src-tauri 内重复平台/章节/白名单代码。该 crate 不依赖 Tauri/GTK/WebView2。
+blushift-core = { path = "../../crates/blushift-core" }
+# 统一运行期内核（命令层 / 播放器 / 抓取 / Headless V2 / WebUI / CLI / 平台扩展）。
+# 零 Tauri/GTK/WebKit 依赖；默认 features 包含可选 PaddleOCR（`ocr`）。
+# 桌面 shell 只保留 Tauri 适配层（托盘 / 原生对话框 / 档案盒 quarantine）。
+blushift-engine = { path = "../../crates/blushift-engine" }
+# H1 完整化：`tray-icon` feature 允许程序化创建托盘（Tauri 2 无静态配置也可用）。
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# 档案盒（quarantine 在桌面 shell）：封面 data URL 与 SHA-256 清单。
+base64 = "0.22"
+sha2 = "0.11.2"
+# Desktop-only API key storage. No credential service is linked into the headless server.
+keyring-core = "1.1"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+windows-native-keyring-store = { version = "1.1", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus-secret-service-keyring-store = { version = "1.0.1", features = ["crypto-rust"] }
+
+# Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
+[profile.release]
+codegen-units = 16
+lto = "thin"
+opt-level = 3
+panic = "abort"
+debug = false
+strip = true
+incremental = true
+

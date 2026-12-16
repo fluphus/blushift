@@ -1,0 +1,5 @@
+# Static non-PIE avoids intermittent startup failures under QEMU Alpine.
+# The native GNU target is unaffected. The musl build also requires musl-gcc for ring.
+[target.x86_64-unknown-linux-musl]
+linker = "rust-lld"
+rustflags = ["-C", "relocation-model=static"]

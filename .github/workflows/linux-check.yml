@@ -1,0 +1,169 @@
+name: linux-check
+
+on:
+  push:
+    branches:
+      - master
+      - main
+      - linux-l0
+    paths:
+      - "crates/**"
+      - "linux-headless/**"
+      - "app/src/**"
+      - "app/package.json"
+      - "app/package-lock.json"
+      - "app/src-tauri/Cargo.toml"
+      - "app/src-tauri/Cargo.lock"
+      - "app/src-tauri/src/**"
+      - "app/src-tauri/tauri.conf.json"
+      - "app/src-tauri/tauri.*.conf.json"
+      - "tools/packaging/**"
+      - "scripts/check-linux.sh"
+      - ".github/workflows/linux-check.yml"
+      - "docs/LINUX-BUILD.md"
+      - "docs/LINUX-HEADLESS.md"
+  pull_request:
+    paths:
+      - "crates/**"
+      - "linux-headless/**"
+      - "app/src/**"
+      - "app/package.json"
+      - "app/package-lock.json"
+      - "app/src-tauri/Cargo.toml"
+      - "app/src-tauri/Cargo.lock"
+      - "app/src-tauri/src/**"
+      - "app/src-tauri/tauri.conf.json"
+      - "app/src-tauri/tauri.*.conf.json"
+      - "tools/packaging/**"
+      - "scripts/check-linux.sh"
+      - ".github/workflows/linux-check.yml"
+      - "docs/LINUX-BUILD.md"
+      - "docs/LINUX-HEADLESS.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  RUST_BACKTRACE: "1"
+
+jobs:
+  linux-unified-gate:
+    name: Linux desktop, CLI and server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate packaging scripts and Tauri config (minimal)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $failed = $false
+          $scripts = @(Get-ChildItem -LiteralPath 'tools/packaging' -Filter '*.ps1' -File)
+          if ($scripts.Count -eq 0) { throw 'tools/packaging 下未找到 .ps1' }
+          foreach ($script in $scripts) {
+            $tokens = $null
+            $parseErrors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile(
+              $script.FullName, [ref]$tokens, [ref]$parseErrors) | Out-Null
+            if ($parseErrors -and $parseErrors.Count -gt 0) {
+              $failed = $true
+              Write-Host "FAIL $($script.Name) PowerShell 语法错误" -ForegroundColor Red
+              foreach ($parseError in $parseErrors) {
+                Write-Host ("  line {0}: {1}" -f $parseError.Extent.StartLineNumber, $parseError.Message)
+              }
+            }
+          }
+          if ($failed) { exit 1 }
+          $configPath = 'app/src-tauri/tauri.conf.json'
+          $config = Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
+          foreach ($field in @('productName', 'version', 'identifier')) {
+            if ($null -eq $config.PSObject.Properties[$field] -or -not $config.$field) {
+              throw "tauri.conf.json 缺字段：$field"
+            }
+          }
+          if ($null -eq $config.build -or -not $config.build.frontendDist -or
+              -not $config.build.beforeBuildCommand) {
+            throw 'tauri.conf.json 缺 build.frontendDist / beforeBuildCommand'
+          }
+          if ($null -eq $config.bundle -or $null -eq $config.bundle.icon) {
+            throw 'tauri.conf.json 缺 bundle.icon'
+          }
+          foreach ($icon in @($config.bundle.icon)) {
+            if (-not (Test-Path -LiteralPath (Join-Path 'app/src-tauri' $icon) -PathType Leaf)) {
+              throw "tauri.conf.json 引用的图标不存在：$icon"
+            }
+          }
+          $installerHooks = [string]$config.bundle.windows.nsis.installerHooks
+          if ($installerHooks -and
+              -not (Test-Path -LiteralPath (Join-Path 'app/src-tauri' $installerHooks) -PathType Leaf)) {
+            throw "tauri.conf.json 引用的 installerHooks 不存在：$installerHooks"
+          }
+          Write-Host ("PowerShell 语法 {0} 个 + Tauri 配置最小校验通过" -f $scripts.Count)
+
+      - name: Validate check-linux.sh entrypoint (minimal)
+        run: |
+          bash -n scripts/check-linux.sh
+          bash scripts/check-linux.sh --help >/dev/null
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Install Tauri Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl wget file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            pkg-config
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build frontend (app/dist)
+        working-directory: app
+        run: |
+          npm ci
+          npm run build
+
+      - name: Unified core + engine + headless + CLI gate
+        id: platform_gate
+        run: bash scripts/check-linux.sh platform
+
+      - name: Linux app crate check + lib tests + frontend units
+        id: full_gate
+        env:
+          BLUSHIFT_CHECK_SKIP_PLATFORM: "1"
+        run: bash scripts/check-linux.sh full
+
+      - name: Summarize Linux checks
+        if: always()
+        run: |
+          {
+            echo "## Blushift on Linux"
+            echo "- Core, engine, CLI and headless WebUI checks — ${{ steps.platform_gate.outcome }}"
+            echo "- Desktop and frontend checks — ${{ steps.full_gate.outcome }}"
+            echo ""
+            echo "These checks use fixtures and loopback HTTP. Physical disc reads, ejection and playback require a host with an optical drive."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Linux check logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-check-logs
+          path: |
+            /tmp/blushift-linux-check/
+          if-no-files-found: warn

@@ -1,0 +1,697 @@
+/* 共享外观。各页面只负责排列、宽度和内容密度。 */
+:root {
+  --control-height: 34px;
+  --compact-height: 29px;
+  --field-fill: #fff;
+  --field-hover: #fcfdff;
+  --field-focus: #fff;
+  --field-edge: rgb(57 76 134 / 20%);
+  --field-placeholder: #636f89;
+  --focus-halo: 0 0 0 3px rgb(68 107 222 / 15%);
+  --disabled-fill: rgb(58 87 158 / 5%);
+  --disabled-ink: #7180a1;
+  --check-border: #9daac5;
+  --switch-track: #b1bdd6;
+  --segment-track: #ebeff8;
+  --segment-shadow: 0 1px 3px rgb(39 55 112 / 10%), 0 0 0 1px rgb(39 55 112 / 5%);
+  --button-hover: #f8faff;
+  --select-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='m2 4 4 4 4-4' stroke='%23536082' stroke-width='1.5' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+
+:root[data-theme="dark"] {
+  --field-fill: #1a1b21;
+  --field-hover: #22242b;
+  --field-focus: #191a21;
+  --field-edge: rgb(215 220 243 / 18%);
+  --field-placeholder: #9298a9;
+  --focus-halo: 0 0 0 3px rgb(122 162 247 / 18%);
+  --disabled-fill: rgb(216 225 248 / 5%);
+  --disabled-ink: #8f94a6;
+  --check-border: #737a90;
+  --switch-track: #525568;
+  --segment-track: #191a20;
+  --segment-shadow: 0 1px 2px rgb(7 12 38 / 18%), inset 0 0 0 1px rgb(220 225 249 / 9%);
+  --button-hover: #3e404d;
+  --select-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='m2 4 4 4 4-4' stroke='%23a7b4d6' stroke-width='1.5' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+
+:where(.mkv-split, .chapter-ocr, .logs-dialog, .media-mode-choice, table) {
+  --control-height: var(--compact-height);
+  --field-padding: 9px;
+  --field-size: 13px;
+  --field-radius: var(--radius-sm);
+}
+
+/* 参考 Liquid Glass UI 的 press / hoverX / slide 阻尼比（0.6 / 0.42 / 0.75）。
+ * https://github.com/bilalgursen/liquid-glass · MIT
+ * 按单位阶跃响应等距采样，缩短为桌面控件的节奏。旧 WebView 使用贝塞尔曲线。 */
+:root {
+  --ease-out: cubic-bezier(.2,.8,.2,1);
+  --spring-press: cubic-bezier(.22,1.45,.36,1);
+  --spring-hover: cubic-bezier(.22,1.55,.36,1);
+  --spring-slide: cubic-bezier(.24,1.1,.38,1);
+}
+@supports (transition-timing-function: linear(0, 1)) {
+  :root {
+    --spring-press: linear(0, .068, .227, .422, .615, .783, .914, 1.006, 1.062, 1.089, 1.095,
+      1.086, 1.07, 1.051, 1.033, 1.018, 1.006, .998, .993, .991, 1);
+    --spring-hover: linear(0, .09, .305, .569, .822, 1.025, 1.159, 1.224, 1.23, 1.196, 1.139,
+      1.077, 1.022, .98, .955, .946, .948, .959, .973, .987, .999, 1.007, 1);
+    --spring-slide: linear(0, .079, .25, .444, .623, .768, .875, .948, .993, 1.017, 1.027,
+      1.028, 1.025, 1.02, 1.014, 1.009, 1.006, 1.003, 1);
+  }
+}
+
+/* 输入框和下拉框共用尺寸，焦点环不改变布局。 */
+:is(input:not([type]), input[type="text"], input[type="search"], input[type="number"],
+    input[type="password"], input[type="url"], select, textarea, .mkv-split-prefixed-input) {
+  min-width: 0;
+  max-width: 100%;
+  min-height: var(--control-height);
+  margin-block: 0;
+  border: 1px solid var(--field-edge);
+  border-radius: var(--field-radius, var(--radius));
+  padding: 5px var(--field-padding, 10px);
+  background-color: var(--field-fill);
+  color: var(--text);
+  font: 400 var(--field-size, 13px)/1.4 var(--ui-font);
+  letter-spacing: normal;
+  caret-color: var(--laser);
+}
+
+input[type="number"] {
+  font-variant-numeric: tabular-nums;
+}
+
+textarea:is(.cd-input, .mkv-split-batch-input, .chapter-ocr-paste-input) {
+  padding-block: 9px;
+  line-height: 1.55;
+  resize: vertical;
+}
+
+textarea:is(.mkv-textarea-raw, .mkv-split-batch-input, .chapter-ocr-paste-input),
+input[type="password"] {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 13px;
+}
+
+:is(input, textarea)::placeholder {
+  color: var(--field-placeholder);
+  opacity: 1;
+}
+
+/* 曲目、章节名称平时是行内文本，悬停或编辑时才突出输入区域。 */
+input:is(.bs-track-inline-input, .mkv-split-name-input,
+    .mkv-split-title-input, .chapter-ocr-input) {
+  background-color: transparent;
+  border-color: transparent;
+}
+
+input.bs-track-inline-input {
+  margin-inline-start: calc(-1px - var(--field-padding));
+}
+
+:is(input:not([type="checkbox"], [type="radio"]), select, textarea):hover:where(:enabled),
+.mkv-split-prefixed-input:hover {
+  background-color: var(--field-hover);
+  border-color: var(--border-strong);
+}
+
+:is(input:not([type="checkbox"], [type="radio"]), select, textarea):focus,
+.mkv-split-prefixed-input:focus-within {
+  background-color: var(--field-focus);
+  border-color: var(--laser);
+  outline: none;
+  box-shadow: var(--focus-halo);
+}
+
+:is(input, select, textarea)[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+:is(input, select, textarea)[aria-invalid="true"]:focus {
+  box-shadow: 0 0 0 3px var(--danger-soft);
+}
+
+:is(input:not([type="checkbox"], [type="radio"]), select, textarea):disabled {
+  cursor: default;
+  background-color: var(--disabled-fill);
+  color: var(--disabled-ink);
+}
+
+select {
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+
+select option {
+  color: var(--text);
+  background-color: var(--bg-elevated);
+}
+
+/* 保留原生菜单、键盘操作和高对比度下的系统外观。 */
+@media (forced-colors: none) {
+  select:not([multiple], [size]) {
+    appearance: none;
+    padding-inline-end: 29px;
+    background-image: var(--select-icon);
+    background-size: 12px 12px;
+    background-repeat: no-repeat;
+    background-position: right 10px center;
+  }
+}
+
+.mkv-split-prefixed-input input:is(:enabled, :disabled) {
+  min-height: calc(var(--control-height) - 2px);
+  padding: 0 0 0 3px;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+}
+
+div.mkv-split-prefixed-input {
+  padding-block: 0;
+}
+
+/* 连续表单里，路径和可键入的数字只留基线。下拉菜单已有箭头，交互时再强调。 */
+@media (forced-colors: none) {
+  :is(input.bs-output-input, .bs-local-play-inputs > input, .bs-cd-album-fields input,
+      .auto-row input.headless-output, .auto-row select.headless-select,
+      .ps-section .mkv-inline-row > input.cd-input, .ps-backup .cd-field > select,
+      .mkv-split-field > input, .mkv-split-path-row input, .mkv-split-custom input, .mkv-split-title-select select,
+      div.mkv-split-prefixed-input, .episode-pick input[type="number"],
+      .episode-pick select, .episode-match select, .mkv-split-field select,
+      .metadata-fields .bgm-card select.cd-input, .tmdb-credentials select) {
+    --baseline: var(--field-edge);
+    --field-padding: 4px;
+    border: 0;
+    border-radius: 0;
+    background-color: transparent;
+    box-shadow: inset 0 -1px var(--baseline);
+
+    &:is(select) {
+      --baseline: transparent;
+      padding-inline: 0 19px;
+      background-position: right 2px center;
+      font-weight: 500;
+    }
+    &:hover:not(:disabled) { --baseline: var(--text-dim); }
+    &:focus-within {
+      --baseline: var(--laser);
+      box-shadow: inset 0 -2px var(--baseline);
+    }
+  }
+}
+
+/* 弹窗、提示和工具栏共用同一关闭按钮，原生焦点环跟随圆形。 */
+.icon-close {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  corner-shape: round;
+  background: transparent;
+  color: var(--text-muted);
+  font: 400 19px/1 Arial, sans-serif;
+  cursor: pointer;
+}
+
+.icon-close:enabled:hover {
+  background: color-mix(in srgb, currentColor 13%, transparent);
+  color: var(--text);
+}
+
+.icon-close:disabled {
+  opacity: .5;
+  cursor: default;
+}
+
+.icon-close:focus-visible {
+  outline-offset: 1px;
+}
+
+/* 按钮与相邻输入框齐高。主操作只在可以执行时使用强调色。 */
+.btn,
+.bs-deck-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 6px;
+  min-height: var(--control-height);
+  padding: 5px 14px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius);
+  background: var(--control-bg);
+  box-shadow: var(--control-shadow);
+  color: var(--text);
+  font: 500 13px/1.4 var(--ui-font);
+  text-align: center;
+  cursor: pointer;
+}
+
+.btn.small,
+.bs-deck-btn-sm,
+.bs-deck-btn-xs {
+  min-height: var(--compact-height);
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+}
+
+.bs-deck-btn-xs { min-height: 26px; font-size: 12px; }
+.bs-deck-btn-lg { min-height: 40px; padding-inline: 18px; font-size: 14px; }
+
+:is(.mkv-inline-row, .bs-command-row, .cd-row, .logs-export, .bs-inline-source-input,
+    .bs-local-input-bar, .local-media-row):has(> input:not([type="checkbox"], [type="radio"]), > select)
+    > :is(.btn, .bs-deck-btn),
+:is(.rip-output, .cd-controls) .bs-command-actions > .btn {
+  min-height: var(--control-height);
+  border-radius: var(--radius);
+}
+
+:is(.btn, .bs-deck-btn):hover:enabled {
+  background: var(--button-hover);
+  border-color: var(--border-strong);
+}
+
+.btn.primary,
+.bs-deck-btn-cyan {
+  background: var(--action);
+  color: var(--on-action);
+  font-weight: 600;
+  border-color: transparent;
+}
+
+:is(.btn.primary, .bs-deck-btn-cyan):hover:enabled {
+  background: var(--action-hover);
+  border-color: transparent;
+}
+
+.btn.ghost,
+.bs-bay-tools .bs-deck-btn:not(.bs-deck-btn-danger, .bs-deck-btn-cyan),
+.bs-hub-substrip-right .bs-deck-btn {
+  background: transparent;
+  box-shadow: none;
+  border-color: transparent;
+  color: var(--laser);
+}
+
+:is(.btn.ghost, .bs-bay-tools .bs-deck-btn:not(.bs-deck-btn-danger, .bs-deck-btn-cyan),
+    .bs-hub-substrip-right .bs-deck-btn):hover:enabled {
+  background: var(--laser-soft);
+  border-color: transparent;
+}
+
+.btn.danger,
+.bs-deck-btn-danger {
+  color: var(--danger);
+  background: var(--danger-soft);
+  border-color: transparent;
+  box-shadow: none;
+}
+
+:is(.btn.danger, .bs-deck-btn-danger):hover:enabled {
+  border-color: var(--danger-border);
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+}
+
+/* 展开区域按实际内容高度收放。关闭时 React 同步设置 inert。 */
+.disclosure-body {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.disclosure-body[aria-hidden="true"] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  visibility: hidden;
+}
+
+.disclosure-body-inner {
+  min-height: 0;
+  min-width: 0;
+  overflow: clip;
+  overflow-clip-margin: 5px;
+}
+
+/* 只反馈真实交互。缩放不会挪动同一行的文字和其他操作。 */
+@media (prefers-reduced-motion: no-preference) {
+  /* 展开立刻显示内容，收起在高度过渡后再隐藏。 */
+  .disclosure-body {
+    transition: grid-template-rows 250ms var(--ease-out), opacity 160ms, visibility 0s;
+  }
+  .disclosure-body[aria-hidden="true"] {
+    transition-duration: 200ms, 130ms, 0s;
+    transition-delay: 0s, 0s, 200ms;
+  }
+
+  button:not(.bs-window-btn), summary {
+    transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease,
+      box-shadow 130ms ease, scale 280ms var(--button-spring, var(--spring-press));
+  }
+
+  :is(button:enabled:not(.bs-window-btn), summary):active {
+    scale: .978;
+    transition-duration: 80ms;
+    transition-timing-function: ease-out;
+  }
+  :is(.btn.small, .bs-search-submit):enabled:active { scale: .95; }
+  :is(.media-toolbar-icon, .drive-refresh, .bs-search-clear, .icon-close, .mkv-split-cut):enabled:active {
+    scale: .88;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    :is(.media-options, .drive-refresh, .bs-search-clear, .icon-close):enabled:hover:not(:active) {
+      scale: 1.065;
+      --button-spring: var(--spring-hover);
+    }
+  }
+  :is(input:not([type="range"]), select, textarea, .mkv-split-prefixed-input) {
+    transition: background-color 140ms, border-color 140ms, box-shadow 140ms;
+  }
+
+  details > summary::before { transition: transform 260ms var(--spring-slide); }
+
+  /* 新版 WebView 支持原生折叠动画，旧版照常开合。 */
+  @supports (interpolate-size: allow-keywords) and selector(details::details-content) {
+    details::details-content {
+      interpolate-size: allow-keywords;
+      block-size: 0;
+      opacity: 0;
+      overflow: clip;
+      transition: block-size 200ms cubic-bezier(.2,.65,.3,1), opacity 150ms,
+        content-visibility 200ms allow-discrete;
+    }
+    details[open]::details-content { block-size: auto; opacity: 1; }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :is(button, summary, input, select, textarea) { transition: none !important; }
+}
+
+:is(.btn, .bs-deck-btn):disabled {
+  cursor: default;
+  box-shadow: none;
+  background: var(--disabled-fill);
+  border-color: transparent;
+  color: var(--disabled-ink);
+}
+
+/* 未就绪的主操作仍留有轻微的色相提示。 */
+:is(.btn.primary, .bs-deck-btn-cyan):disabled {
+  background: color-mix(in srgb, var(--action) 11%, transparent);
+  color: color-mix(in srgb, var(--action) 25%, var(--disabled-ink));
+}
+
+.btn.ghost:disabled { background: transparent; }
+
+.btn[aria-expanded="true"]:not(.danger):enabled,
+.bs-deck-btn[aria-expanded="true"]:enabled {
+  color: var(--laser);
+  background: var(--laser-soft);
+  box-shadow: none;
+  border-color: transparent;
+}
+
+/* 勾选、单选与独立开关共用强调色，保留 input 的语义、表单状态与焦点。 */
+input:is([type="checkbox"], [type="radio"]) {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  vertical-align: middle;
+  accent-color: var(--action);
+  cursor: pointer;
+}
+
+input:is([type="checkbox"], [type="radio"]):disabled {
+  opacity: .5;
+  cursor: default;
+}
+
+@media (forced-colors: none) {
+  input:is([type="checkbox"], [type="radio"]) {
+    appearance: none;
+    border: 1px solid var(--check-border);
+    border-radius: 5px;
+    background: var(--control-bg) no-repeat center;
+    box-shadow: 0 1px 1px rgb(0 0 0 / 4%);
+  }
+
+  input[type="radio"] { border-radius: 50%; }
+
+  input:is([type="checkbox"], [type="radio"]):enabled:hover {
+    border-color: var(--laser);
+  }
+
+  input:is([type="checkbox"], [type="radio"]):checked,
+  input[type="checkbox"]:indeterminate {
+    border-color: transparent;
+    background-color: var(--action);
+  }
+
+  input[type="checkbox"]:checked:not([role="switch"]) {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 14 14'%3E%3Cpath d='M3 7.1 5.7 10 11.2 4' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  }
+
+  :root[data-theme="dark"] input[type="checkbox"]:checked:not([role="switch"]) {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 14 14'%3E%3Cpath d='M3 7.1 5.7 10 11.2 4' fill='none' stroke='%2310182f' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  }
+
+  input[type="checkbox"]:indeterminate {
+    background-image: linear-gradient(var(--on-action), var(--on-action));
+    background-size: 9px 2px;
+  }
+
+  input[type="radio"]:checked {
+    background-image: radial-gradient(circle, var(--on-action) 0 3px, transparent 3.5px);
+  }
+
+  input[type="checkbox"][role="switch"] {
+    display: inline-flex;
+    align-items: center;
+    width: 34px;
+    height: 20px;
+    padding: 2px;
+    border: 0;
+    border-radius: 999px;
+    background-color: var(--switch-track);
+  }
+
+  input[type="checkbox"][role="switch"]::before {
+    content: "";
+    width: 16px;
+    height: 16px;
+    background: white;
+    border-radius: 50%;
+    box-shadow: 0 1px 3px rgb(0 0 0 / 22%);
+  }
+
+  input[type="checkbox"][role="switch"]:checked {
+    background-color: var(--action);
+  }
+
+  input[type="checkbox"][role="switch"]:checked::before { transform: translateX(14px); }
+  @media (prefers-reduced-motion: no-preference) {
+    input[type="checkbox"][role="switch"]::before {
+      transition: transform 290ms var(--spring-slide), scale 250ms var(--spring-press);
+    }
+    input[type="checkbox"][role="switch"]:enabled:active::before { scale: 1.14 1.04; }
+  }
+}
+
+/* 分段选择器只强调当前值。窄窗口允许整项换行。 */
+.segmented-control {
+  align-self: flex-start;
+  margin-block: 6px;
+}
+
+.segmented-control,
+.bs-rocker,
+.bs-export-mode-switch,
+.bs-workflow-tabs {
+  display: inline-flex;
+  align-items: stretch;
+  flex-wrap: wrap;
+  min-width: 0;
+  padding: 3px;
+  background: var(--segment-track);
+  border-radius: var(--radius);
+}
+
+.bs-rocker:not(.bs-rocker-inline) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.bs-rocker.bs-rocker-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+
+.bs-rocker-seg,
+.bs-export-seg,
+.segmented-control > button,
+.bs-subtab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 3px 12px;
+  min-height: 28px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  font: 500 13px/1.4 var(--ui-font);
+  cursor: pointer;
+}
+
+:is(.segmented-control, .bs-rocker, .bs-export-mode-switch,
+    .bs-workflow-tabs) > button:where(:enabled:hover) {
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+  color: var(--text);
+}
+
+.bs-rocker-seg.is-on,
+.bs-export-seg.is-active,
+.segmented-control > button[aria-pressed="true"],
+.bs-subtab.is-active {
+  background: var(--segment-active);
+  box-shadow: var(--segment-shadow);
+  color: var(--laser-dim);
+}
+
+/* 等宽分段共用一个选中底色，沿网格列移动，不改变按钮的点击范围。 */
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .bs-rocker:not(.bs-rocker-inline):has(> .is-on) {
+    position: relative;
+  }
+  .bs-rocker:not(.bs-rocker-inline):has(> .is-on)::before {
+    content: "";
+    position: absolute;
+    grid-area: 1 / 1 / 2 / 2;
+    inset: 0;
+    border-radius: var(--radius-sm);
+    background: var(--segment-active);
+    box-shadow: var(--segment-shadow);
+    pointer-events: none;
+    transition: transform 300ms var(--spring-slide);
+  }
+  .bs-rocker:not(.bs-rocker-inline):has(> :nth-child(2).is-on)::before { transform: translateX(100%); }
+  .bs-rocker:not(.bs-rocker-inline):has(> :nth-child(3).is-on)::before { transform: translateX(200%); }
+  .bs-rocker:not(.bs-rocker-inline) > .bs-rocker-seg { position: relative; }
+  .bs-rocker:not(.bs-rocker-inline) > .bs-rocker-seg.is-on { background: transparent; box-shadow: none; }
+}
+
+/* 底色由按钮自身定位，窗口缩放、换行和字体变化无需测量。 */
+@media (forced-colors: none) {
+  .segmented-control:has(.segment-highlight) { isolation: isolate; }
+  .segmented-control > button:has(.segment-highlight) {
+    position: relative;
+    scale: none;
+    background: transparent;
+    box-shadow: none;
+  }
+  .segment-highlight {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    pointer-events: none;
+    transform-origin: left center;
+  }
+  [aria-pressed="true"] > .segment-highlight {
+    background: var(--segment-active);
+    box-shadow: var(--segment-shadow);
+  }
+  button[aria-pressed="false"]:enabled:hover > .segment-highlight {
+    background: color-mix(in srgb, var(--text) 5%, transparent);
+  }
+}
+
+.segmented-control[data-underline] {
+  margin: 0;
+  padding: 0;
+  gap: 14px;
+  align-self: center;
+  background: none;
+}
+
+.segmented-control[data-underline] > button {
+  min-height: 32px;
+  min-width: 40px;
+  padding: 3px 4px;
+}
+
+.segmented-control[data-underline] > [aria-pressed="true"] {
+  color: var(--laser);
+  font-weight: 600;
+}
+
+@media (forced-colors: none) {
+  .segmented-control[data-underline] .segment-highlight {
+    inset: auto 0 0;
+    height: 2px;
+    border-radius: 1px;
+    box-shadow: none;
+  }
+  .segmented-control[data-underline] [aria-pressed="true"] .segment-highlight { background: var(--laser); }
+  .segmented-control[data-underline] [aria-pressed="false"]:enabled:hover .segment-highlight {
+    background: var(--border-strong);
+  }
+}
+
+@media (forced-colors: active) {
+  .segmented-control[data-underline] button[aria-pressed="true"] { text-decoration: underline 2px; text-underline-offset: 5px; }
+}
+
+.bs-rocker-seg.is-on.is-nv {
+  color: var(--warn);
+  box-shadow: inset 0 0 0 1px var(--warn-border);
+}
+
+:is(.segmented-control, .bs-rocker, .bs-export-mode-switch)
+  > button:disabled {
+  opacity: .55;
+  cursor: default;
+}
+
+:where(details) > summary {
+  cursor: pointer;
+  list-style: none;
+}
+
+summary::-webkit-details-marker { display: none; }
+
+details > summary::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-inline: 2px 9px;
+  border-right: 1.6px solid currentColor;
+  border-bottom: 1.6px solid currentColor;
+  transform: translateY(-1px) rotate(-45deg);
+  opacity: .8;
+}
+
+details[open] > summary::before {
+  transform: translateY(-3px) rotate(45deg);
+}
+
+button[hidden],
+input[hidden],
+select[hidden],
+textarea[hidden] {
+  display: none;
+}
+
+@media (forced-colors: active) {
+  :is(input:not([type="hidden"]), select, textarea):focus {
+    outline: 2px solid Highlight;
+    outline-offset: 1px;
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "chapter-preview",
+  "description": "The local menu preview can close its own window on Escape and toggle always-on-top for side-by-side editing.",
+  "windows": ["chapter-preview"],
+  "permissions": ["core:window:allow-close", "core:window:allow-set-always-on-top"]
+}

@@ -1,0 +1,21 @@
+# Normalize line endings across Windows and Linux to eliminate CRLF/LF diff noise.
+* text=auto eol=lf
+
+# Windows shell/installer scripts keep CRLF.
+*.ps1 text=auto eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.nsh text eol=crlf
+
+# Binary assets.
+*.png binary
+*.ico binary
+*.icns binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.woff2 binary
+*.ttf binary
+*.zip binary
+*.deb binary
+*.exe binary

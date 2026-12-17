@@ -26,10 +26,10 @@ use super::{ProbeResult, ProbeState};
 
 /// 探测结果 id。
 pub const ID: &str = "jre8";
-/// libbluray/libjvm 需要的 Java 主版本（Temurin 8u512 固定分发）。
+/// libbluray/libjvm 需要的 Java 主版本（Temurin 8u514 固定分发）。
 pub const REQUIRED_MAJOR: u32 = 8;
 /// 期望的 Java 8 更新号（展示用；允许任意 8u*）。
-pub const EXPECTED_LABEL: &str = "8u512";
+pub const EXPECTED_LABEL: &str = "8u514";
 /// Java 可执行文件名（Windows `java.exe`；Linux/Unix `java`）。
 #[cfg(windows)]
 pub const JAVA_EXE: &str = "java.exe";

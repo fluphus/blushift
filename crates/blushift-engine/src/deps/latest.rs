@@ -2342,7 +2342,7 @@ mod tests {
     /// 播种「stable 已安装的 JRE8 8u512」（目录 + manifest 记录）。
     fn seed_stable_jre8(deps: &Path) -> ComponentSpec {
         let spec = manifest::fixed_component("jre8").unwrap();
-        let dir = spec.target_dir(deps);
+        let dir = deps.join("jre8/8u512");
         write_relative(&dir, "bin/java.exe", &fake_pe(MACHINE_X64));
         write_relative(&dir, "bin/server/jvm.dll", &fake_pe(MACHINE_X64));
         let now = fixed_now();

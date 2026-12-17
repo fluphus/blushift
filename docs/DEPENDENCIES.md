@@ -7,7 +7,7 @@ Open **Components** on the desktop or run `blushift-cli tools --json` to check t
 | Task | Tools | Setup |
 | --- | --- | --- |
 | Play a disc or file on the desktop | mpv | Use a compatible local installation. Windows can install a pinned mpv build. A custom configuration may load scripts, so only select a trusted directory. |
-| Navigate BD-J menus | Java runtime and matching libbluray JARs | The Windows bundle uses Temurin 8 and the JARs from the mpv build. Navigation also depends on disc and player support. |
+| Navigate BD-J menus | Java runtime and matching libbluray JARs | The Windows bundle uses Temurin 8u514-b01 and the JARs from the mpv build. On Windows, BD-J may require the x64 Microsoft Visual C++ v14 Redistributable. Navigation also depends on disc and player support. |
 | Save video or create a video disc backup | [MakeMKV](https://www.makemkv.com/) | Install separately. Blushift detects local installations. Follow the [Linux instructions](https://www.makemkv.com/forum/viewtopic.php?f=3&t=224) for Linux. |
 | Rip audio CDs | cyanrip and FLAC tools | Install via the Windows component manager or use tools available to your system. Check the drive's offset before your first rip. |
 | Split MKV or write chapters | MKVToolNix | On Windows x64 and Linux x64, install the command-line tools on demand. Alternatively, select an existing directory with `mkvmerge` and `mkvpropedit`. |

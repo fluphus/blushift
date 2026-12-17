@@ -5,8 +5,8 @@
     （BD/DVD 播放 + CD 抓轨全功能离线包）。
 
 .DESCRIPTION
-    从 .scratch\mpv-full（mpv v0.42.0 full 解压目录）、.scratch\jre8\jdk8u512-b09-jre
-    （Temurin 8u512 JRE）、.scratch\cd-deps\cyanrip-win64.exe 与 flac-1.5.0-win.zip
+    从 .scratch\mpv-full（mpv v0.42.0 full 解压目录）、.scratch\jre8\jdk8u514-b01-jre
+    （Temurin 8u514 JRE）、.scratch\cd-deps\cyanrip-win64.exe 与 flac-1.5.0-win.zip
     （R67 起纳入 CD 后端）复制必需文件到 staging，然后通过 tauri `--config` 资源映射打进
     NSIS 安装包，最终落地为 <安装目录>\data\deps\...（应用 `ProbeEnv::portable_deps_root()`
     的便携布局，运行时无需再联网安装 mpv/JRE/cyanrip/flac）。
@@ -190,7 +190,7 @@ try {
     # ------------------------------------------------------------------
     Write-Section '检查离线素材（路径 / PE x64 / SHA256 白名单 / 许可文件）'
     Assert-DirectoryExists -Path $MpvSource -Description 'mpv 解压目录（.scratch\mpv-full）'
-    Assert-DirectoryExists -Path $JreSource -Description 'JRE 解压目录（.scratch\jre8\jdk8u512-b09-jre）'
+    Assert-DirectoryExists -Path $JreSource -Description 'JRE 解压目录（.scratch\jre8\jdk8u514-b01-jre）'
     Assert-FileExists -Path $CyanripSource -Description 'cyanrip 官方 win64 exe（.scratch\cd-deps\cyanrip-win64.exe）'
     Assert-FileExists -Path $FlacArchive -Description 'flac 官方 win zip（.scratch\cd-deps\flac-1.5.0-win.zip）'
     Assert-FileExists -Path $DriveOffsetsSource -Description '官方 DriveOffsets.bin 快照（research\tmp）'
@@ -464,6 +464,7 @@ Blushift 版本 : $version ($stamp)
 3) Temurin 便携 JRE $jreBuildLabel
    许可: GPL-2.0-with-classpath-exception
    源码/获取: $(([string]$jreLock.sourceUrls[0]))
+   源码包: $(([string]$jreLock.sourceArchiveUrl))
    完整文本: deps\licenses\jre8-LICENSE.txt、jre8-NOTICE.txt、jre8-ASSEMBLY_EXCEPTION.txt、
              jre8-THIRD_PARTY_README.txt
 
@@ -525,6 +526,7 @@ Blushift 版本 : $version ($stamp)
 - 本包内第三方 GPL 组件的**对应源码**必须与二进制同源提供（同一发布页/同一镜像桶）：
     mpv:        $(([string]$mpvLock.sourceArchiveUrl))
     libbluray:  $(([string]$jarLock.sourceArchiveUrl))
+    jre8:       $(([string]$jreLock.sourceArchiveUrl))
     cyanrip:    $(([string]$cyanripLock.sourceArchiveUrl))
                 + 其静态链接的 libcdio 2.1.0 / libcdio-paranoia / 依赖源码
     flac:       $(([string]$flacLock.sourceArchiveUrl))
@@ -603,6 +605,7 @@ Blushift 版本 : $version ($stamp)
                 target    = $jreTargetDir
                 targetDir = $jreTargetDir
                 sources   = @(([string]$jreLock.sourceUrls[0]))
+                sourceArchive = [string]$jreLock.sourceArchiveUrl
                 license   = 'GPL-2.0-with-classpath-exception'
                 pinned    = $materialsPinned
                 files     = [ordered]@{

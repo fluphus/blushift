@@ -1,8 +1,8 @@
 {
   "schema": 1,
-  "catalogVersion": 2026121501,
+  "catalogVersion": 2026121701,
   "releaseChannel": "stable",
-  "generatedAt": "2026-12-15T13:10:00Z",
+  "generatedAt": "2026-12-17T02:46:00Z",
   "expiresAt": "2027-06-12T22:46:00Z",
   "notes": "Blushift 依赖单一真值源（R67/L1）。Rust 侧 app/src-tauri/src/deps/manifest.rs 用 include_str! 编译进二进制；tools/packaging/*.ps1 直接读取本文件。升级依赖必须改这里并同步 docs/DEPENDENCIES.md。mirror 条目默认 enabled=false（占位）：运营方部署不可变自建镜像（内容寻址路径）后把 enabled 改为 true 并重新打包，详见 docs/DEPENDENCIES.md §7。R75 起每个组件的官方获取入口记录在 links（vendorPage/downloadPage/downloadUrl/checksumUrl/notes），不随包分发的外部工具（MakeMKV/WebView2）记录在同级 vendorLinks；运行期只允许打开本文件中经 HTTPS + 域名白名单校验的 URL（deps/vendor.rs），不接受前端传入任意 URL，也不自动下载/静默安装。",
   "vendorLinks": {
@@ -296,8 +296,8 @@
       "note": "官方 full 构建（含 libbluray 1.5.1 与 BD-J jar）；保持独立进程调用。自建镜像分发时须在同一发布页/桶内提供 mpv 及其静态依赖（FFmpeg/libdvdcss/libdvdread/libdvdnav）的对应源码归档（docs/DEPENDENCIES.md §7）。"
     },
     "jre8": {
-      "version": "8u512",
-      "displayName": "Temurin 8u512-b09 JRE x64",
+      "version": "8u514",
+      "displayName": "Temurin 8u514-b01 JRE x64",
       "links": {
         "vendorPage": "https://adoptium.net/",
         "downloadPage": "https://adoptium.net/temurin/releases/?version=8",
@@ -306,35 +306,35 @@
       "acquisition": "online-archive",
       "urls": [
         {
-          "url": "https://github.com/adoptium/temurin8-binaries/releases/download/jdk8u512-b09/OpenJDK8U-jre_x64_windows_hotspot_8u512b09.zip",
+          "url": "https://github.com/adoptium/temurin8-binaries/releases/download/jdk8u514-b01/OpenJDK8U-jre_x64_windows_hotspot_8u514b01.zip",
           "role": "upstream",
           "enabled": true
         },
         {
-          "url": "https://deps.blushift.example/sha256/ae/ae1ae12f817d7735477c6555107eece73854da0654da69077309ef9bff0b78bf/OpenJDK8U-jre_x64_windows_hotspot_8u512b09.zip",
+          "url": "https://deps.blushift.example/sha256/24/24c1162da5716dc261a57544a9a97ab302f5b3bd425ebea68769a39a29af3efe/OpenJDK8U-jre_x64_windows_hotspot_8u514b01.zip",
           "role": "mirror",
           "enabled": false
         }
       ],
-      "size": 40124908,
-      "sha256": "ae1ae12f817d7735477c6555107eece73854da0654da69077309ef9bff0b78bf",
-      "target": "jre8/8u512",
+      "size": 40149424,
+      "sha256": "24c1162da5716dc261a57544a9a97ab302f5b3bd425ebea68769a39a29af3efe",
+      "target": "jre8/8u514",
       "targetRoot": "deps",
       "license": "GPL-2.0-with-classpath-exception",
       "sourceUrls": [
-        "https://github.com/adoptium/temurin8-binaries/releases/tag/jdk8u512-b09"
+        "https://github.com/adoptium/temurin8-binaries/releases/tag/jdk8u514-b01"
       ],
-      "sourceArchiveUrl": "https://github.com/adoptium/temurin8-binaries/releases/tag/jdk8u512-b09",
+      "sourceArchiveUrl": "https://github.com/adoptium/temurin8-binaries/releases/download/jdk8u514-b01/OpenJDK8U-jdk-sources_8u514b01.tar.gz",
       "pinnedBinaries": {
-        "bin/java.exe": "9be0cba392c90e909ce74de0cb7fb34a139af9c86b7abf8adb95371585a28bcc",
-        "bin/server/jvm.dll": "d6ff444ee916c4f0aa6039fdf6edf0636118f0706dfdd6fc2a45d81119476b2f"
+        "bin/java.exe": "1ac22cdd73f69de5bd88ce30e9638284e4dc153e1b13201041df8c6c9d6de764",
+        "bin/server/jvm.dll": "735e17086c1d7af54bf93fb5fd50cb59847d34fedc47e378725dc94d53dafeb1"
       },
       "files": [],
       "requiredFiles": [
         "bin/java.exe",
         "bin/server/jvm.dll"
       ],
-      "note": "Adoptium Temurin 8u512（jdk8u512-b09）x64 JRE；仅对 mpv 子进程注入 JAVA_HOME。离线包/自建镜像须同源提供 OpenJDK sources 归档。"
+      "note": "Adoptium Temurin 8u514（jdk8u514-b01）x64 JRE；仅对 mpv 子进程注入 JAVA_HOME。离线包/自建镜像须同源提供 OpenJDK sources 归档。"
     },
     "libbluray-jar": {
       "componentId": "mpv_libbluray_j2se",

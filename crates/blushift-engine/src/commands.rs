@@ -1269,7 +1269,7 @@ fn verify_pinned_tool(dir: &Path, spec: &ComponentSpec) -> bool {
 /// 在便携依赖根（`<exe>\data\deps`）里发现某个固定组件（只读）。
 ///
 /// 布局与探测层一致（`ProbeEnv::portable_deps_root`）：
-/// - 先看清单固定目标目录（离线包按固定版本打包：`mpv/0.42.0`、`jre8/8u512`，
+/// - 先看清单固定目标目录（离线包按固定版本打包：`mpv/0.42.0`、`jre8/8u514`，
 ///   KEYDB 等 `TargetRoot::Data` 组件落在 `<exe>\data` 下）；
 /// - 再看版本目录扫描（用户手工放置的其它小版本：`mpv/0.41.0`、`jre8/8u412`），
 ///   只接受必需文件齐全的最高版本目录，避免把空目录/半拷贝目录当成已安装；
@@ -22958,8 +22958,8 @@ mod tests {
         let root = TempDir::new("deps-status-portable");
         let (env, deps_root) = deps_env(&root);
         write_portable_mpv(&root);
-        root.write("app/data/deps/jre8/8u512/bin/java.exe", b"stub");
-        root.write("app/data/deps/jre8/8u512/bin/server/jvm.dll", b"dll");
+        root.write("app/data/deps/jre8/8u514/bin/java.exe", b"stub");
+        root.write("app/data/deps/jre8/8u514/bin/server/jvm.dll", b"dll");
 
         let status = deps_status_with(&env, None).unwrap();
         let portable_root = env.portable_deps_root();
@@ -22999,7 +22999,7 @@ mod tests {
         let jre = find_component(&status, "jre8");
         assert_eq!(jre.state, "installed");
         assert_eq!(jre.source, DepsComponentSource::Bundled);
-        assert_eq!(jre.installed_version.as_deref(), Some("8u512"));
+        assert_eq!(jre.installed_version.as_deref(), Some("8u514"));
 
         // LibMMBD 不随离线包分发（MakeMKV EULA）：仍是未安装。
         let libmmbd = find_component(&status, "libmmbd");

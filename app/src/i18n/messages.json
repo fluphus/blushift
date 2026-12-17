@@ -3281,7 +3281,7 @@
   "界面渲染异常": ["UI Render Error","画面の描画エラー"],
   "界面语言": ["Language","表示言語"],
   "留空使用已保存密钥": ["Leave blank to keep saved key","空欄で保存済みキーを維持"],
-  "留空使用托管版 b779": ["Leave blank for managed b779","空欄で管理版 b779 を使用"],
+  "留空使用托管版 b780": ["Leave blank for managed b780","空欄で管理版 b780 を使用"],
   "留空使用默认地址": ["Leave blank for default address","空欄で既定のアドレスを使用"],
   "留空保持不变；输入新 token 覆盖": ["Leave blank to keep unchanged; enter a new token to replace","空欄で変更なし、新しいトークンを入力すると上書き"],
   "留空则不传（1–65535）": ["Leave blank to omit (1–65535)","空欄で指定なし（1〜65535）"],

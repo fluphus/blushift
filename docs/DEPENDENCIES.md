@@ -7,12 +7,12 @@ Open **Components** on the desktop or run `blushift-cli tools --json` to check t
 | Task | Tools | Setup |
 | --- | --- | --- |
 | Play a disc or file on the desktop | mpv | Use a compatible local installation. Windows can install a pinned mpv build. A custom configuration may load scripts, so only select a trusted directory. |
-| Navigate BD-J menus | Java runtime and matching libbluray JARs | The Windows bundle uses Temurin 8 and the JARs from the mpv build. Navigation also depends on disc and player support. |
+| Navigate BD-J menus | Java runtime and matching libbluray JARs | The Windows bundle uses Temurin 8u514-b01 and the JARs from the mpv build. On Windows, BD-J may require the x64 Microsoft Visual C++ v14 Redistributable. Navigation also depends on disc and player support. |
 | Save video or create a video disc backup | [MakeMKV](https://www.makemkv.com/) | Install separately. Blushift detects local installations. Follow the [Linux instructions](https://www.makemkv.com/forum/viewtopic.php?f=3&t=224) for Linux. |
 | Rip audio CDs | cyanrip and FLAC tools | Install via the Windows component manager or use tools available to your system. Check the drive's offset before your first rip. |
 | Split MKV or write chapters | MKVToolNix | On Windows x64 and Linux x64, install the command-line tools on demand. Alternatively, select an existing directory with `mkvmerge` and `mkvpropedit`. |
 | Read chapter names | Windows OCR, PaddleOCR or an optional vision service | [Menu recognition](CHAPTER-OCR.md) describes language packs, local models, credential storage and what leaves your device. |
-| Back up PS1 / PS2 discs | redumper | Available on demand for Windows x64 and Linux x64. Confirm the tool and checksum before use. [Backup instructions](PS-DISC-WORKFLOW.md) |
+| Back up PS1 / PS2 discs | redumper b780 | Available on demand for Windows x64 and Linux x64. Confirm the tool and checksum before use. [Backup instructions](PS-DISC-WORKFLOW.md) |
 | Back up PS3 discs | Built-in reader and exporter | Raw backup needs no external tool. Disc-level decryption requires a suitable key and explicit approval. [Supported sources](PS3-SUPPORT.md) |
 
 The [component lock file](../deps-lock.json) contains versions, supported downloads, licenses, checksums and upstream source references. The [Rust installer](../crates/blushift-engine/src/deps/manifest.rs) and the [packaging scripts](../tools/packaging/) use that file. The runtime `deps/manifest.json` records installations on one machine. It is local state.

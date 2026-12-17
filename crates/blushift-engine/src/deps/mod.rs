@@ -1,6 +1,6 @@
 //! 依赖探测与诊断（M1 基础，**全部只读、零光驱访问**）。
 //!
-//! 组件：mpv v0.42.0 full（含 1.5.1 BD-J jar）、Temurin JRE8 8u512、libmmbd（从用户 MakeMKV 复制）、
+//! 组件：mpv v0.42.0 full（含 1.5.1 BD-J jar）、Temurin JRE8 8u514、libmmbd（从用户 MakeMKV 复制）、
 //! MakeMKV（只探测，不捆绑）、可选社区 KEYDB、WebView2（系统运行时）、SDF/LibreDrive 诊断工具。
 //! 版本/哈希/部署策略见 `docs/DEPENDENCIES.md`。
 //!

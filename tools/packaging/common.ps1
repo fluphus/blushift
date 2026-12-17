@@ -31,7 +31,7 @@ $script:DefaultOutDir = Join-Path $script:RepoRoot 'dist-packages'
 
 # 离线包默认素材源（..\.. = 仓库根）
 $script:DefaultMpvSource = Join-Path $script:RepoRoot '.scratch\mpv-full'
-$script:DefaultJreSource = Join-Path $script:RepoRoot '.scratch\jre8\jdk8u512-b09-jre'
+$script:DefaultJreSource = Join-Path $script:RepoRoot '.scratch\jre8\jdk8u514-b01-jre'
 
 function Write-Section {
     param([Parameter(Mandatory = $true)][string]$Title)

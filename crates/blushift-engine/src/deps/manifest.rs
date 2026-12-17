@@ -2080,12 +2080,12 @@ mod tests {
         assert_eq!(mpv.download_urls().len(), 1);
 
         let jre = fixed_component("jre8").unwrap();
-        assert_eq!(jre.size, Some(40_124_908));
+        assert_eq!(jre.size, Some(40_149_424));
         assert_eq!(
             jre.sha256.as_deref(),
-            Some("ae1ae12f817d7735477c6555107eece73854da0654da69077309ef9bff0b78bf")
+            Some("24c1162da5716dc261a57544a9a97ab302f5b3bd425ebea68769a39a29af3efe")
         );
-        assert_eq!(jre.target, "jre8/8u512");
+        assert_eq!(jre.target, "jre8/8u514");
         assert!(
             jre.required_files
                 .contains(&"bin/server/jvm.dll".to_string())
@@ -2190,9 +2190,9 @@ mod tests {
         assert_eq!(lock.schema, DEPS_LOCK_SCHEMA);
         assert!(lock.catalog_version > 0);
         assert_eq!(lock.release_channel, "stable");
-        assert_eq!(lock.generated_at, "2026-12-15T13:10:00Z");
+        assert_eq!(lock.generated_at, "2026-12-17T02:46:00Z");
         assert_eq!(lock.expires_at, "2027-06-12T22:46:00Z");
-        assert_eq!(lock.catalog_version, 2026121501);
+        assert_eq!(lock.catalog_version, 2026121701);
         let expected_keys: Vec<&str> = FIXED_COMPONENT_KEYS
             .iter()
             .chain(CD_COMPONENT_KEYS.iter())
@@ -2304,7 +2304,7 @@ mod tests {
             jre.pinned_binaries
                 .get("bin/server/jvm.dll")
                 .map(String::as_str),
-            Some("d6ff444ee916c4f0aa6039fdf6edf0636118f0706dfdd6fc2a45d81119476b2f")
+            Some("735e17086c1d7af54bf93fb5fd50cb59847d34fedc47e378725dc94d53dafeb1")
         );
     }
 

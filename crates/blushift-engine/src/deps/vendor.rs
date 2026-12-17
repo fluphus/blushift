@@ -780,7 +780,7 @@ mod tests {
             message.starts_with("[VENDOR_LINK_OPEN_FAILED]"),
             "{message}"
         );
-        assert!(message.contains("Setup_MakeMKV_v2.0.0.exe"), "{message}");
+        assert!(message.contains("Setup_MakeMKV_v2.1.0.exe"), "{message}");
         assert!(
             message.contains("复制链接"),
             "应提示改用复制链接：{message}"

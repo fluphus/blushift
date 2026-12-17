@@ -2190,7 +2190,7 @@ mod tests {
         assert_eq!(lock.schema, DEPS_LOCK_SCHEMA);
         assert!(lock.catalog_version > 0);
         assert_eq!(lock.release_channel, "stable");
-        assert_eq!(lock.generated_at, "2026-12-17T02:46:00Z");
+        assert_eq!(lock.generated_at, "2026-12-17T15:15:50Z");
         assert_eq!(lock.expires_at, "2027-06-12T22:46:00Z");
         assert_eq!(lock.catalog_version, 2026121702);
         let expected_keys: Vec<&str> = FIXED_COMPONENT_KEYS

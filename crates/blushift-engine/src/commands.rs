@@ -29970,11 +29970,11 @@ mod vendor_link_open_tests {
         assert!(makemkv.external, "MakeMKV 是不随包分发的外部工具");
         assert_eq!(
             makemkv.download_url.as_deref(),
-            Some("https://www.makemkv.com/download/Setup_MakeMKV_v2.0.0.exe")
+            Some("https://download.makemkv.com/download/Setup_MakeMKV_v2.1.0.exe")
         );
         assert_eq!(
             makemkv.checksum_url.as_deref(),
-            Some("https://www.makemkv.com/download/makemkv-sha-2.0.0.txt")
+            Some("https://download.makemkv.com/download/makemkv-sha-2.1.0.txt")
         );
         let webview2 = entries
             .iter()
@@ -30024,11 +30024,11 @@ mod vendor_link_open_tests {
             .expect("Makemkv 官方直链");
         assert_eq!(
             direct.url,
-            "https://www.makemkv.com/download/Setup_MakeMKV_v2.0.0.exe"
+            "https://download.makemkv.com/download/Setup_MakeMKV_v2.1.0.exe"
         );
         let checksum = open_vendor_link_with_opener(&opener, "makemkv", "checksumUrl")
             .expect("Makemkv SHA 校验文件链接");
-        assert!(checksum.url.ends_with("makemkv-sha-2.0.0.txt"));
+        assert!(checksum.url == "https://download.makemkv.com/download/makemkv-sha-2.1.0.txt");
         // 展示名统一为源包名（无括号说明）：锁文件旧 displayName 不再泄漏到 toast/DTO。
         assert_eq!(dto.display_name, "MakeMKV");
         assert!(
@@ -30081,7 +30081,7 @@ mod vendor_link_open_tests {
             component_id: "makemkv".to_string(),
             display_name: "MakeMKV".to_string(),
             kind: "downloadUrl".to_string(),
-            url: "https://www.makemkv.com/download/Setup_MakeMKV_v2.0.0.exe".to_string(),
+            url: "https://download.makemkv.com/download/Setup_MakeMKV_v2.1.0.exe".to_string(),
             message: "已打开".to_string(),
         };
         let value = serde_json::to_value(&dto).unwrap();

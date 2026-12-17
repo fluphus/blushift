@@ -2226,11 +2226,11 @@ mod tests {
         let makemkv = lock.vendor_links.get("makemkv").unwrap();
         assert_eq!(
             makemkv.download_url.as_deref(),
-            Some("https://www.makemkv.com/download/Setup_MakeMKV_v2.0.0.exe")
+            Some("https://download.makemkv.com/download/Setup_MakeMKV_v2.1.0.exe")
         );
         assert_eq!(
             makemkv.checksum_url.as_deref(),
-            Some("https://www.makemkv.com/download/makemkv-sha-2.0.0.txt")
+            Some("https://download.makemkv.com/download/makemkv-sha-2.1.0.txt")
         );
         assert!(
             makemkv

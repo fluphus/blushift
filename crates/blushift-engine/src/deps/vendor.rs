@@ -45,6 +45,7 @@ pub const VENDOR_LINK_ALLOWED_HOSTS: &[&str] = &[
     // MakeMKV 官方站点（含 www；`makemkv.com` 用于不带 www 的规范化地址）
     "www.makemkv.com",
     "makemkv.com",
+    "download.makemkv.com", // 官方下载和校验文件
     // KEYDB：fvonline 社区库
     "fvonline-db.bplaced.net",
     // Xiph（flac）
@@ -514,8 +515,8 @@ mod tests {
         // 与 deps-lock.json 实际记录的 URL 保持同步（白名单/文案回归）。
         for url in [
             "https://www.makemkv.com/download/",
-            "https://www.makemkv.com/download/Setup_MakeMKV_v2.0.0.exe",
-            "https://www.makemkv.com/download/makemkv-sha-2.0.0.txt",
+            "https://download.makemkv.com/download/Setup_MakeMKV_v2.1.0.exe",
+            "https://download.makemkv.com/download/makemkv-sha-2.1.0.txt",
             "https://mpv.io/",
             "https://github.com/mpv-player/mpv/releases/tag/v0.42.0",
             "https://adoptium.net/temurin/releases/?version=8",
@@ -535,6 +536,7 @@ mod tests {
         for url in [
             "http://www.makemkv.com/download/", // 非 HTTPS
             "ftp://www.makemkv.com/download/",
+            "https://download.makemkv.com.evil.example/download/", // 不允许后缀伪装
             "https://evil.example/download/",    // host 不在白名单
             "https://github.com@evil.example/x", // userinfo 绕过
             "https://github.com:443/x",          // 端口
@@ -637,11 +639,11 @@ mod tests {
         assert_eq!(makemkv.component_id, "makemkv");
         assert_eq!(
             makemkv.download_url.as_deref(),
-            Some("https://www.makemkv.com/download/Setup_MakeMKV_v2.0.0.exe")
+            Some("https://download.makemkv.com/download/Setup_MakeMKV_v2.1.0.exe")
         );
         assert_eq!(
             makemkv.checksum_url.as_deref(),
-            Some("https://www.makemkv.com/download/makemkv-sha-2.0.0.txt")
+            Some("https://download.makemkv.com/download/makemkv-sha-2.1.0.txt")
         );
         assert!(makemkv.notes.as_deref().unwrap().contains("60 天"));
         assert!(makemkv.notes.as_deref().unwrap().contains("不自动下载"));
@@ -687,7 +689,7 @@ mod tests {
         );
         assert_eq!(
             lookup_vendor_link("makemkv", VendorLinkKind::DownloadUrl),
-            Some("https://www.makemkv.com/download/Setup_MakeMKV_v2.0.0.exe")
+            Some("https://download.makemkv.com/download/Setup_MakeMKV_v2.1.0.exe")
         );
         assert_eq!(
             lookup_vendor_link("webview2", VendorLinkKind::VendorPage),
@@ -720,13 +722,13 @@ mod tests {
         let plan = open_vendor_link_with(&opener, "makemkv", "downloadUrl").unwrap();
         assert_eq!(
             plan.url,
-            "https://www.makemkv.com/download/Setup_MakeMKV_v2.0.0.exe"
+            "https://download.makemkv.com/download/Setup_MakeMKV_v2.1.0.exe"
         );
         assert_eq!(
             opener.opened(),
             vec![
                 "https://www.makemkv.com/download/".to_string(),
-                "https://www.makemkv.com/download/Setup_MakeMKV_v2.0.0.exe".to_string(),
+                "https://download.makemkv.com/download/Setup_MakeMKV_v2.1.0.exe".to_string(),
             ]
         );
 

@@ -277,7 +277,7 @@ function DiscResult({ image, report }: { image: PsDiscImageDto | null; report: P
         )}</div>
       ) : <div>{tr("备份后核对平台和盘号，预演不访问光驱。")}</div>}
       {redumper && <div className="mono">
-        {redumper.name}（{dependencyStatus(redumper)}）{redumper.managed && " · GitHub superg/redumper b779"}
+        {redumper.name}（{dependencyStatus(redumper)}）{redumper.managed && " · GitHub superg/redumper b780"}
         <br />{redumper.path} · SHA-256 {redumper.sha256}
       </div>}
       {report && report.backupFiles.length > 0 && (
@@ -1110,7 +1110,7 @@ function DesktopPlatformSupportCard({ drive, platform, revision, onReturnToLocal
             <summary>{tr("更多选项")}</summary>
             {discInput("expectedTitleId", tr("预期盘号（可选）"), tr("例如 SLUS-12345"))}
             {discInput("wait", tr("等待插盘（秒）"), tr("留空立即读取"))}
-            {discInput("redumperPath", tr("redumper 可执行文件"), tr("留空使用托管版 b779"), "file")}
+            {discInput("redumperPath", tr("redumper 可执行文件"), tr("留空使用托管版 b780"), "file")}
           </details>
           {needsToolAccess ? (
             <div className="mkv-inline-row mkv-field-wide">

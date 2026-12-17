@@ -404,7 +404,7 @@ test("PS1/PS2 only authorize downloads for a missing managed redumper", () => {
   assert.match(approveDisc(raw, discPreview(raw, { ...redumper, managed: false, ready: true })), /预演/);
   assert.match(approveDisc(raw, discPreview(raw, { ...redumper, ready: undefined })), /预演/);
   const html = renderToStaticMarkup(react.createElement(DiscResult, { image: null, report }));
-  for (const text of ["待下载", "b779", redumper.sha256]) assert.ok(html.includes(text));
+  for (const text of ["待下载", "b780", redumper.sha256]) assert.ok(html.includes(text));
 });
 
 test("PS1/PS2 distinguish read-only image identification, drive preview and verified files", () => {

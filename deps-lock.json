@@ -24,32 +24,32 @@
   "components": {
     "redumper-win-x64": {
       "componentId": "redumper",
-      "version": "b779",
+      "version": "b780",
       "displayName": "redumper（PS1 / PS2 光盘备份，可选）",
       "links": {
         "vendorPage": "https://github.com/superg/redumper",
-        "downloadPage": "https://github.com/superg/redumper/releases/tag/b779"
+        "downloadPage": "https://github.com/superg/redumper/releases/tag/b780"
       },
       "acquisition": "online-archive",
       "urls": [
         {
-          "url": "https://github.com/superg/redumper/releases/download/b779/redumper-b779-windows-x64.zip",
+          "url": "https://github.com/superg/redumper/releases/download/b780/redumper-b780-windows-x64.zip",
           "role": "upstream",
           "enabled": true
         }
       ],
-      "size": 813726,
-      "sha256": "30c6d4c474244036338f16df306db6b81d54c8b9add937b7d9c32a359d5d853f",
-      "target": "redumper/b779",
+      "size": 813658,
+      "sha256": "ffc74f9cbb77b4b58beb895cfb414e42b6aafa47e8d7fed761b97fdd907262ec",
+      "target": "redumper/b780",
       "license": "GPL-3.0",
       "sourceUrls": [
-        "https://github.com/superg/redumper/tree/a0c7d81f1e2097b6aae0cee8e40319bcc01326d6",
-        "https://github.com/superg/redumper/archive/a0c7d81f1e2097b6aae0cee8e40319bcc01326d6.tar.gz",
-        "https://github.com/superg/redumper/blob/a0c7d81f1e2097b6aae0cee8e40319bcc01326d6/LICENSE"
+        "https://github.com/superg/redumper/tree/cef1dbbdeb8c3a2953fc3884f6e66e1c939a9dd5",
+        "https://github.com/superg/redumper/archive/cef1dbbdeb8c3a2953fc3884f6e66e1c939a9dd5.tar.gz",
+        "https://github.com/superg/redumper/blob/cef1dbbdeb8c3a2953fc3884f6e66e1c939a9dd5/LICENSE"
       ],
-      "sourceArchiveUrl": "https://github.com/superg/redumper/archive/a0c7d81f1e2097b6aae0cee8e40319bcc01326d6.tar.gz",
+      "sourceArchiveUrl": "https://github.com/superg/redumper/archive/cef1dbbdeb8c3a2953fc3884f6e66e1c939a9dd5.tar.gz",
       "pinnedBinaries": {
-        "redumper.exe": "0c4b508bae8a4e5cfeaed1520de52246f3c67185976ca1105debdeb3140eb500"
+        "redumper.exe": "a72644040021095e089b51ff07170c8abae18a45ccae302c825d4d9f16244b56"
       },
       "files": [
         "bin/redumper.exe=>redumper.exe"
@@ -61,32 +61,32 @@
     },
     "redumper-linux-x64": {
       "componentId": "redumper",
-      "version": "b779",
+      "version": "b780",
       "displayName": "redumper（PS1 / PS2 光盘备份，可选）",
       "links": {
         "vendorPage": "https://github.com/superg/redumper",
-        "downloadPage": "https://github.com/superg/redumper/releases/tag/b779"
+        "downloadPage": "https://github.com/superg/redumper/releases/tag/b780"
       },
       "acquisition": "online-archive",
       "urls": [
         {
-          "url": "https://github.com/superg/redumper/releases/download/b779/redumper-b779-linux-x64.zip",
+          "url": "https://github.com/superg/redumper/releases/download/b780/redumper-b780-linux-x64.zip",
           "role": "upstream",
           "enabled": true
         }
       ],
-      "size": 1848603,
-      "sha256": "eea43366b83a46c9e7f0734daceaced29446950a96c33f510f4303803dbd2e70",
-      "target": "redumper/b779",
+      "size": 1847910,
+      "sha256": "e29072990cafb4ce99921f0cbde9ba16e075f07214c08dfa49091d666b2860cd",
+      "target": "redumper/b780",
       "license": "GPL-3.0",
       "sourceUrls": [
-        "https://github.com/superg/redumper/tree/a0c7d81f1e2097b6aae0cee8e40319bcc01326d6",
-        "https://github.com/superg/redumper/archive/a0c7d81f1e2097b6aae0cee8e40319bcc01326d6.tar.gz",
-        "https://github.com/superg/redumper/blob/a0c7d81f1e2097b6aae0cee8e40319bcc01326d6/LICENSE"
+        "https://github.com/superg/redumper/tree/cef1dbbdeb8c3a2953fc3884f6e66e1c939a9dd5",
+        "https://github.com/superg/redumper/archive/cef1dbbdeb8c3a2953fc3884f6e66e1c939a9dd5.tar.gz",
+        "https://github.com/superg/redumper/blob/cef1dbbdeb8c3a2953fc3884f6e66e1c939a9dd5/LICENSE"
       ],
-      "sourceArchiveUrl": "https://github.com/superg/redumper/archive/a0c7d81f1e2097b6aae0cee8e40319bcc01326d6.tar.gz",
+      "sourceArchiveUrl": "https://github.com/superg/redumper/archive/cef1dbbdeb8c3a2953fc3884f6e66e1c939a9dd5.tar.gz",
       "pinnedBinaries": {
-        "redumper": "d53c0d6e88db4107e6feb93cb41588983f1cbd8c576e77aa9c9313ca2d0125dd"
+        "redumper": "3e237c7d5899d2e2c695d88eef98a5bcf7b0c9a332fff7098abfe14890202973"
       },
       "files": [
         "bin/redumper=>redumper"

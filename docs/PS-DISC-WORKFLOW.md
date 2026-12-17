@@ -54,6 +54,6 @@ blushift-cli ps install-redumper --offline <官方ZIP绝对路径> --json
 
 ## 输出格式与故障排查
 
-- [redumper](https://github.com/superg/redumper/tree/a0c7d81f1e2097b6aae0cee8e40319bcc01326d6)：在新建的 `capture.partial` 中依次调用 `redumper dump --drive=<设备> --image-name=disc` 和 `redumper split --image-name=disc`。不强制分轨。校验后发布为 `capture`，`backupFiles` 给出 CUE 与引用的全部 BIN，或单个 ISO 的长度和 SHA-256。其他上游侧车随目录保留，不计入该清单。CD 保留 2352 字节轨道及音轨；PS2 DVD 采用 2048 字节逻辑 ISO，不是物理母盘副本。摘要可供后续比对，不代表与独立数据库核验一致。
+- [redumper](https://github.com/superg/redumper/tree/cef1dbbdeb8c3a2953fc3884f6e66e1c939a9dd5)：在新建的 `capture.partial` 中依次调用 `redumper dump --drive=<设备> --image-name=disc` 和 `redumper split --image-name=disc`。不强制分轨。校验后发布为 `capture`，`backupFiles` 给出 CUE 与引用的全部 BIN，或单个 ISO 的长度和 SHA-256。其他上游侧车随目录保留，不计入该清单。CD 保留 2352 字节轨道及音轨；PS2 DVD 采用 2048 字节逻辑 ISO，不是物理母盘副本。摘要可供后续比对，不代表与独立数据库核验一致。
 - 常规 PS1 / PS2 游戏数据可直接读取，不需要 PS3 的盘级密钥流程。没有单独的 `decrypt` 动作，不处理专有加密、引导认证或其他特殊保护；不兼容的光驱、盘面和非标准布局可能失败。
 - 失败或取消后检查 `dump.log`、`split.log` 和 `capture.partial`。重试时使用新的输出目录。

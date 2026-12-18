@@ -1,8 +1,8 @@
 {
   "schema": 1,
-  "catalogVersion": 2026121701,
+  "catalogVersion": 2026121702,
   "releaseChannel": "stable",
-  "generatedAt": "2026-12-17T02:46:00Z",
+  "generatedAt": "2026-12-17T15:15:50Z",
   "expiresAt": "2027-06-12T22:46:00Z",
   "notes": "Blushift 依赖单一真值源（R67/L1）。Rust 侧 app/src-tauri/src/deps/manifest.rs 用 include_str! 编译进二进制；tools/packaging/*.ps1 直接读取本文件。升级依赖必须改这里并同步 docs/DEPENDENCIES.md。mirror 条目默认 enabled=false（占位）：运营方部署不可变自建镜像（内容寻址路径）后把 enabled 改为 true 并重新打包，详见 docs/DEPENDENCIES.md §7。R75 起每个组件的官方获取入口记录在 links（vendorPage/downloadPage/downloadUrl/checksumUrl/notes），不随包分发的外部工具（MakeMKV/WebView2）记录在同级 vendorLinks；运行期只允许打开本文件中经 HTTPS + 域名白名单校验的 URL（deps/vendor.rs），不接受前端传入任意 URL，也不自动下载/静默安装。",
   "vendorLinks": {
@@ -10,9 +10,9 @@
       "displayName": "MakeMKV（外部商业软件，不随包分发）",
       "vendorPage": "https://www.makemkv.com/download/",
       "downloadPage": "https://www.makemkv.com/download/",
-      "downloadUrl": "https://www.makemkv.com/download/Setup_MakeMKV_v2.0.0.exe",
-      "checksumUrl": "https://www.makemkv.com/download/makemkv-sha-2.0.0.txt",
-      "notes": "官方下载页；beta 试用 60 天、安装需管理员权限；商业软件 EULA（Blushift 不随包分发、不自动下载、不静默安装，必须由用户手动下载安装）。直链/校验文件按 2026-11-29 记录，官方站点升级版本后可能失效 —— 优先使用官方页面手动下载。"
+      "downloadUrl": "https://download.makemkv.com/download/Setup_MakeMKV_v2.1.0.exe",
+      "checksumUrl": "https://download.makemkv.com/download/makemkv-sha-2.1.0.txt",
+      "notes": "官方下载页；beta 试用 60 天、安装需管理员权限；商业软件 EULA（Blushift 不随包分发、不自动下载、不静默安装，必须由用户手动下载安装）。直链/校验文件按 2026-12-17 记录，官方站点升级版本后可能失效 —— 优先使用官方页面手动下载。"
     },
     "webview2": {
       "displayName": "WebView2 Runtime（系统组件，不随包分发）",

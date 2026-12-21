@@ -9,6 +9,7 @@
 //! - Single canonical runtime for MakeMKV, EAC/AccurateRip/CTDB/RS CD ripping, Headless V2
 //!   daemon, WebUI HTTP server + embedded React assets, chapter/split/OCR, metadata, and PS3.
 
+pub mod capture_history;
 pub mod cd;
 pub mod chapter_menu;
 pub mod child_registry;
@@ -16,6 +17,7 @@ pub mod cli;
 pub mod commands;
 pub mod deps;
 pub mod disc;
+pub mod disc_guide;
 pub mod drive_lease;
 pub mod drive_session;
 pub mod embedded_dist;

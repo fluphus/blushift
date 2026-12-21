@@ -1,6 +1,6 @@
 [package]
 name = "blushift-engine"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Blushift unified runtime kernel (MakeMKV, EAC/CTDB/RS CD, Headless V2, WebUI, CLI, chapters, metadata, PS3) — zero Tauri/GTK/WebKit/Archive"
 authors = ["blushift contributors"]
@@ -14,8 +14,10 @@ ocr = ["dep:pure-onnx-ocr"]
 
 [dependencies]
 blushift-core = { path = "../blushift-core" }
+flate2 = "1.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+roxmltree = "0.21"
 sha1 = "0.10"
 sha2 = "0.11.2"
 base64 = "0.22"
@@ -40,6 +42,9 @@ sevenz-rust2 = { version = "0.28", default-features = false, features = ["compre
 
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
 backhand = { version = "0.25.5", default-features = false, features = ["gzip"] }
+
+[build-dependencies]
+flate2 = "1.1"
 
 [dev-dependencies]
 atlas-udf = { version = "=26.0.2-a", features = ["test-util"] }

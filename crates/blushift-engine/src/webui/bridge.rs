@@ -49,26 +49,29 @@ pub(crate) const BRIDGE_JS: &str = r##"(function () {
   // 模型操作由设置和识别按钮逐次授权，已显示发送目标和费用提示。所有 IPC POST 由 request() 统一携带
   // X-Blushift-Confirm 传输头（CSRF/预检用途）。
   var CONFIRM_ACTIONS = {
-    makemkv_rip_start: "开始光盘 MKV 抓取（在服务器上启动 MakeMKV 进程）",
-    makemkv_rip_cancel: "取消当前 MKV 抓取",
-    makemkv_backup_start: "开始整盘 BDMV 备份（在服务器上启动 MakeMKV 进程）",
-    makemkv_backup_cancel: "取消当前整盘备份",
-    disc_probe_cancel: "取消标题探测",
-    disc_eject_tray: "弹出服务器光驱托盘",
-    disc_close_tray: "收回服务器光驱托盘",
-    cd_rip_start: "开始 CD 音频抓轨（在服务器上启动抓轨进程）",
-    cd_rip_cancel: "取消 CD 抓轨",
-    headless_run_now: "立即执行一次 Headless 自动抓取",
-    headless_cancel: "取消 Headless 当前任务",
-    headless_settings_set: "保存 Headless 设置（写入服务器端配置）",
-    archive_update: "保存档案元数据（写入服务器上的档案库）",
-    archive_set_cover: "设置档案封面（把封面复制到服务器档案库）",
-    archive_refresh_cover: "刷新档案封面（扫描服务器产物目录并写入档案库）",
-    chapter_apply: "把章节名写入服务器上的 MKV 文件（mkvpropedit 原地修改）",
-    chapter_mkv_split: "按章节时间轴无损拆集（在服务器上启动 mkvmerge，写入输出目录）",
-    chapter_mkv_split_cancel: "取消当前 MKV 无损拆集",
-    bgm_write_sidecar: "把 Bangumi 元数据写成 NFO/JSON/封面（写入输出目录）",
-    tmdb_apply: "把 TMDB 元数据写成 Kodi NFO/海报（写入输出目录）"
+    makemkv_rip_start: ["开始将视频保存为 MKV？","Save the selected videos as MKV files?","選択した動画を MKV で保存しますか？"],
+    makemkv_rip_cancel: ["取消当前视频保存任务？","Cancel the current MKV job?","MKV の保存を中止しますか？"],
+    makemkv_backup_start: ["开始整盘备份？","Back up the entire disc?","ディスク全体をバックアップしますか？"],
+    makemkv_backup_cancel: ["取消整盘备份？","Cancel the disc backup?","ディスクのバックアップを中止しますか？"],
+    disc_probe_cancel: ["停止读取视频列表？","Stop reading the title list?","タイトル一覧の読み込みを中止しますか？"],
+    disc_eject_tray: ["弹出光驱托盘？","Eject the disc tray?","トレイを開きますか？"],
+    disc_close_tray: ["收回光驱托盘？","Close the disc tray?","トレイを閉じますか？"],
+    cd_rip_start: ["开始抓取 CD 音轨？","Rip the CD tracks?","CD の取り込みを開始しますか？"],
+    cd_rip_cancel: ["取消 CD 抓轨？","Cancel the CD rip?","CD の取り込みを中止しますか？"],
+    headless_run_now: ["立即按当前设置抓取一次？","Run once with the current settings?","現在の設定で一度だけ取り込みますか？"],
+    headless_resolve_review: ["确认选片并加入保存队列？","Queue the selected videos for saving?","選択した動画を保存キューに追加しますか？"],
+    capture_history_forget: ["移除这条抓取记录？所有文件都会保留。","Remove this entry from history? All files will be kept.","履歴からこの項目を削除しますか？ファイルはすべて残ります。"],
+    capture_history_write_nfos: ["在已保存的视频旁新增分集 NFO 文件？","Create episode NFO files alongside the saved videos?","保存した動画と同じ場所に各話の NFO ファイルを作成しますか？"],
+    headless_cancel: ["取消当前自动抓取任务？","Cancel the current automatic rip?","現在の自動取り込みを中止しますか？"],
+    headless_settings_set: ["保存自动抓取设置？","Save the automatic ripping settings?","自動取り込みの設定を保存しますか？"],
+    archive_update: ["保存档案资料？","Save changes to the archive entry?","アーカイブの変更を保存しますか？"],
+    archive_set_cover: ["将封面复制到档案库？","Copy the cover to the archive?","ジャケット画像をアーカイブにコピーしますか？"],
+    archive_refresh_cover: ["从输出目录重新读取并保存封面？","Reload and save the cover from the output folder?","出力先のジャケット画像を読み直して保存しますか？"],
+    chapter_apply: ["把章节名写入原 MKV 文件？此操作会直接修改文件。","Write chapter names directly to the original MKV file?","元の MKV ファイルにチャプター名を直接書き込みますか？"],
+    chapter_mkv_split: ["按章节无损切分，并保存到输出目录？","Split the MKV at the selected chapters and save the files without re-encoding?","指定したチャプターで MKV を分割し、再エンコードせずに保存しますか？"],
+    chapter_mkv_split_cancel: ["取消 MKV 切分？","Cancel splitting the MKV?","MKV の分割を中止しますか？"],
+    bgm_write_sidecar: ["将 Bangumi 资料和封面写入输出目录？","Save Bangumi metadata and artwork to the output folder?","Bangumi の情報と画像を出力先に保存しますか？"],
+    tmdb_apply: ["将 TMDB 的 NFO 和海报写入输出目录？","Save TMDB NFO files and posters to the output folder?","TMDB の NFO ファイルとポスターを出力先に保存しますか？"]
   };
 
   var callbacks = {};
@@ -98,9 +101,16 @@ pub(crate) const BRIDGE_JS: &str = r##"(function () {
     try {
       if (value) sessionStorage.setItem(TOKEN_KEY, value);
       else sessionStorage.removeItem(TOKEN_KEY);
+      return readToken() === value;
     } catch (err) {
-      /* 隐私模式禁用 sessionStorage 时仅本次页面会话可用 */
+      return false;
     }
+  }
+
+  // The shared application sets <html lang> on startup and on every language change.
+  function copy(zh, en, ja) {
+    var language = (document.documentElement && document.documentElement.lang || "").toLowerCase().split("-")[0];
+    return language === "zh" ? zh : language === "ja" ? ja : en;
   }
 
   function pending() {
@@ -139,80 +149,138 @@ pub(crate) const BRIDGE_JS: &str = r##"(function () {
     return makeError(code || fallbackCode, message);
   }
 
+  function expiredTokenMessage() {
+    return copy("访问令牌无效或已过期，请重新复制。", "Invalid or expired access token. Copy a fresh token.", "トークンが無効か期限切れです。もう一度コピーしてください。");
+  }
+
   function ensureGate() {
     if (gate !== null) return gate;
     var style = document.createElement("style");
     style.setAttribute("data-blushift-webui", "gate");
     style.textContent =
-      ".bs-webui-gate{position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;" +
-      "justify-content:center;padding:24px;background:#0a0b0e;color:#e9edf6;" +
-      "font-family:'Segoe UI',system-ui,-apple-system,'Microsoft YaHei',sans-serif}" +
-      ".bs-webui-gate-card{width:100%;max-width:560px;padding:26px;border:1px solid #242b3a;" +
-      "border-radius:14px;background:#10141d;box-shadow:0 18px 60px rgba(0,0,0,.5)}" +
-      ".bs-webui-gate h1{margin:0 0 10px;font-size:20px}" +
-      ".bs-webui-gate p{margin:0 0 14px;color:#8a94a8;font-size:13px;line-height:1.6}" +
-      ".bs-webui-gate label{display:block;margin:16px 0 6px;color:#8a94a8;font-size:12.5px}" +
-      ".bs-webui-gate input{width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid #242b3a;" +
-      "border-radius:9px;background:#0b0e15;color:#e9edf6;font-family:ui-monospace,Consolas,monospace;" +
-      "font-size:13.5px;outline:none}" +
-      ".bs-webui-gate input:focus{border-color:#ff4d7d}" +
-      ".bs-webui-gate button{margin-top:16px;width:100%;padding:10px 14px;border:1px solid #ff4d7d;" +
-      "border-radius:9px;background:#ff4d7d;color:#fff;font-size:14px;font-weight:600;cursor:pointer}" +
-      ".bs-webui-gate-error{margin-top:12px;padding:10px 12px;border:1px solid rgba(255,93,108,.4);" +
-      "border-radius:9px;background:rgba(255,93,108,.08);color:#ffb3bb;font-size:12.5px;" +
-      "white-space:pre-wrap;word-break:break-word}";
+      ".bs-webui-gate{position:fixed;inset:0;z-index:2147483000;display:flex;overflow:auto;" +
+      "padding:clamp(18px,5vw,36px);background:var(--bg,Canvas);color:var(--text,CanvasText);" +
+      "font-family:system-ui,'Segoe UI','Microsoft YaHei',sans-serif}" +
+      ".bs-webui-gate-body{width:100%;max-width:400px;margin:auto;overflow-wrap:anywhere}" +
+      ".bs-webui-gate h1{margin:0 0 12px;color:var(--heading,CanvasText);font-size:24px;font-weight:650}" +
+      ".bs-webui-gate p{margin:0;color:var(--text-muted,CanvasText);font-size:14px;line-height:1.6}" +
+      ".bs-webui-gate label{display:block;margin:22px 0 7px;font-size:14px;font-weight:550}" +
+      ".bs-webui-gate input,.bs-webui-gate button{width:100%;box-sizing:border-box;padding:10px 12px;" +
+      "border:1px solid var(--field-edge,GrayText);border-radius:var(--radius,8px);font:inherit}" +
+      ".bs-webui-gate input{background:var(--field-fill,Field);color:inherit;font:16px ui-monospace,monospace}" +
+      ".bs-webui-gate :is(input:focus,button:focus-visible){outline:2px solid var(--focus-ring,Highlight);outline-offset:2px}" +
+      ".bs-webui-gate button{margin:16px 0 10px;border-color:transparent;background:var(--action,#275dcc);" +
+      "color:var(--on-action,#fff);font-size:14px;font-weight:600;cursor:pointer}" +
+      ".bs-webui-gate button:hover{background:var(--action-hover,#1d50bd)}" +
+      ".bs-webui-gate button:disabled{cursor:progress;opacity:.65}" +
+      ".bs-webui-gate .bs-webui-gate-error{color:var(--danger,#b63352);margin:10px 0 0}" +
+      ".bs-webui-gate .bs-webui-gate-note{font-size:12px;text-align:center}";
     (document.head || document.documentElement).appendChild(style);
 
     var wrap = document.createElement("div");
     wrap.className = "bs-webui-gate";
     wrap.id = "blushift-webui-gate";
-    var card = document.createElement("section");
-    card.className = "bs-webui-gate-card";
+    wrap.setAttribute("role", "dialog");
+    wrap.setAttribute("aria-modal", "true");
+    wrap.setAttribute("aria-labelledby", "blushift-webui-title");
+    var content = document.createElement("section");
+    content.className = "bs-webui-gate-body";
     var title = document.createElement("h1");
-    title.textContent = "Blushift · 输入访问 token";
+    title.id = "blushift-webui-title";
+    title.textContent = copy("连接 Blushift", "Connect to Blushift", "Blushift に接続");
     var hint = document.createElement("p");
-    hint.textContent =
-      "这是运行 Blushift 的服务器（NAS）上的 Web 面板，界面与应用内完全一致。访问 token 可在 Blushift " +
-      "「高级 → WebUI」设置卡中复制；token 只保存在当前标签页的 sessionStorage，关闭标签页即清除，" +
-      "不会写入 URL/History/localStorage。";
+    hint.id = "blushift-webui-hint";
+    hint.textContent = copy(
+      "打开服务启动时显示的 webui-settings.json，复制 token 字段的值。桌面端也可以从「高级设置 → WebUI」复制。",
+      "Copy the token value from webui-settings.json at the path shown on startup. On desktop, open Settings → WebUI to copy it.",
+      "起動時に表示された場所の webui-settings.json を開き、token の値をコピーしてください。デスクトップ版では「設定 → WebUI」からもコピーできます。"
+    );
     var form = document.createElement("form");
     form.setAttribute("autocomplete", "off");
     var label = document.createElement("label");
     label.setAttribute("for", "blushift-webui-token");
-    label.textContent = "访问 token（32 位十六进制）";
+    label.textContent = copy("访问令牌", "Access token", "アクセストークン");
     var input = document.createElement("input");
     input.id = "blushift-webui-token";
     input.type = "password";
     input.spellcheck = false;
-    input.placeholder = "例如 3f2a9c…（32 位十六进制）";
+    input.autocapitalize = "off";
+    input.setAttribute("aria-describedby", "blushift-webui-hint blushift-webui-error");
+    input.placeholder = copy("32 位十六进制字符", "32 hexadecimal characters", "16 進数 32 桁");
     var button = document.createElement("button");
     button.type = "submit";
-    button.textContent = "连接";
+    var connect = copy("连接", "Connect", "接続");
+    button.textContent = connect;
     var error = document.createElement("p");
     error.className = "bs-webui-gate-error";
+    error.id = "blushift-webui-error";
     error.setAttribute("role", "alert");
     error.hidden = true;
+    var note = document.createElement("p");
+    note.className = "bs-webui-gate-note";
+    note.textContent = copy("令牌仅保存在当前标签页。", "The token stays in this tab only.", "トークンはこのタブにのみ保存されます。");
     form.appendChild(label);
     form.appendChild(input);
-    form.appendChild(button);
     form.appendChild(error);
-    card.appendChild(title);
-    card.appendChild(hint);
-    card.appendChild(form);
-    wrap.appendChild(card);
-    document.documentElement.appendChild(wrap);
+    form.appendChild(button);
+    form.appendChild(note);
+    content.appendChild(title);
+    content.appendChild(hint);
+    content.appendChild(form);
+    wrap.appendChild(content);
+    var root = document.getElementById("root");
+    if (root) root.inert = true;
+    (document.body || document.documentElement).appendChild(wrap);
     gateError = error;
     gate = wrap;
+    input.focus();
 
-    form.addEventListener("submit", function (event) {
+    function fail(message, invalid) {
+      error.textContent = message;
+      error.hidden = false;
+      button.disabled = false;
+      button.textContent = connect;
+      input.disabled = false;
+      input.setAttribute("aria-invalid", invalid ? "true" : "false");
+      input.focus();
+      if (invalid) input.select();
+    }
+
+    form.addEventListener("submit", async function (event) {
       event.preventDefault();
-      var value = input.value.trim();
+      if (button.disabled) return;
+      var value = input.value.trim().toLowerCase();
       if (!TOKEN_PATTERN.test(value)) {
-        error.textContent = "token 应为 32 位十六进制字符（0-9 / a-f），请从 Blushift 设置卡复制。";
-        error.hidden = false;
+        fail(copy("请输入 32 位十六进制令牌。", "Enter a 32-character hexadecimal token.", "16 進数 32 桁のトークンを入力してください。"), true);
         return;
       }
-      writeToken(value.toLowerCase());
+      error.hidden = true;
+      button.disabled = input.disabled = true;
+      button.textContent = copy("连接中…", "Connecting…", "接続中…");
+      var controller = new AbortController();
+      var timeout = setTimeout(function () { controller.abort(); }, 12000);
+      try {
+        var response = await fetch("/api/v1/health", {
+          cache: "no-store", credentials: "omit", redirect: "error", signal: controller.signal,
+          headers: { "Authorization": "Bearer " + value }
+        });
+        if (response.status === 401) {
+          fail(expiredTokenMessage(), true);
+          return;
+        }
+        var health = response.ok && await response.json();
+        if (!health || health.ok !== true || health.mode !== "webui") throw new Error("WEBUI_UNAVAILABLE");
+      } catch (err) {
+        fail(copy("无法连接，请检查服务后重试。", "Could not connect. Check the server and try again.", "接続できません。サーバーを確認して再試行してください。"), false);
+        return;
+      } finally {
+        clearTimeout(timeout);
+      }
+      if (!writeToken(value)) {
+        fail(copy("请允许此网站使用会话存储，然后重试。", "Allow session storage for this site and try again.", "このサイトのセッションストレージを有効にして再試行してください。"), false);
+        return;
+      }
+      input.value = "";
       window.location.reload();
     });
     return gate;
@@ -226,12 +294,12 @@ pub(crate) const BRIDGE_JS: &str = r##"(function () {
     }
   }
 
-  function hideGate() {
-    if (gate !== null) {
-      if (gate.parentNode) gate.parentNode.removeChild(gate);
-      gate = null;
-      gateError = null;
-    }
+  function unauthorized() {
+    eventPollDisabled = true;
+    writeToken("");
+    var message = expiredTokenMessage();
+    showGate(message);
+    return makeError("WEBUI_UNAUTHORIZED", message);
   }
 
   function request(cmd, args) {
@@ -240,9 +308,14 @@ pub(crate) const BRIDGE_JS: &str = r##"(function () {
       showGate("");
       return pending();
     }
-    var label = CONFIRM_ACTIONS[cmd];
-    if (label && !window.confirm("确认" + label + "？\n\n该操作会立即在服务器（NAS 主机）上执行。")) {
-      return Promise.reject(makeError("WEBUI_CONFIRM_DECLINED", "已取消：" + label));
+    var labels = Object.prototype.hasOwnProperty.call(CONFIRM_ACTIONS, cmd) && CONFIRM_ACTIONS[cmd];
+    if (labels) {
+      var question = cmd === "headless_resolve_review" && args.titleIds === null
+        ? copy("跳过本次抓取？不会保存任何视频。", "Skip this rip without saving any videos?", "動画を保存せずに今回の取り込みをスキップしますか？")
+        : copy.apply(null, labels);
+      if (!window.confirm(copy("在服务器上执行", "On the server", "サーバーでの操作") + "\n\n" + question)) {
+        return Promise.reject(makeError("WEBUI_CONFIRM_DECLINED", copy("已取消", "Cancelled", "キャンセルしました")));
+      }
     }
     // 传输门禁：所有 IPC POST（含只读命令）都带该头；它不是上面的业务二次确认。
     return fetch(IPC_PATH, {
@@ -258,9 +331,7 @@ pub(crate) const BRIDGE_JS: &str = r##"(function () {
       body: JSON.stringify({ cmd: cmd, args: args || {} })
     }).then(function (response) {
       if (response.status === 401) {
-        writeToken("");
-        showGate("访问 token 不正确或已失效（可能已在 Blushift 中重新生成），请重新复制后再连接。");
-        throw makeError("WEBUI_UNAUTHORIZED", "访问 token 不正确或已失效");
+        throw unauthorized();
       }
       return response.text().then(function (text) {
         var payload = null;
@@ -273,7 +344,7 @@ pub(crate) const BRIDGE_JS: &str = r##"(function () {
           throw makeIpcError(payload, "HTTP_" + response.status, "HTTP " + response.status);
         }
         if (payload && payload.ok === true) return payload.data;
-        throw makeIpcError(payload, "WEBUI_IPC_FAILED", "命令执行失败");
+        throw makeIpcError(payload, "WEBUI_IPC_FAILED", copy("命令执行失败", "Command failed", "コマンドの実行に失敗しました"));
       });
     });
   }
@@ -281,18 +352,17 @@ pub(crate) const BRIDGE_JS: &str = r##"(function () {
   // 浏览器没有原生文件选择器能返回“服务器本机路径”：用文本输入替代（取消返回 null）。
   // 仅档案封面等明确允许本机路径的既有命令会用到；服务器端仍会校验绝对路径/文件类型。
   function serverPathPrompt(folder) {
-    var kind = folder ? "目录" : "文件";
-    var value = window.prompt(
-      "当前是 Web 面板：请输入服务器（NAS 主机）上的" + kind + "绝对路径（留空取消）。",
-      ""
-    );
+    var prompt = folder
+      ? copy("输入服务器上的文件夹绝对路径。", "Enter the absolute folder path on the server.", "サーバー上のフォルダーの絶対パスを入力してください。")
+      : copy("输入服务器上的文件绝对路径。", "Enter the absolute file path on the server.", "サーバー上のファイルの絶対パスを入力してください。");
+    var value = window.prompt(prompt, "");
     if (value === null) return Promise.resolve(null);
     var trimmed = value.trim();
     if (!trimmed) return Promise.resolve(null);
     if (!/^[A-Za-z]:[\\/]/.test(trimmed) && trimmed.charAt(0) !== "/") {
       return Promise.reject(makeError(
         "WEBUI_INVALID_PATH",
-        "请输入服务器本机绝对路径，例如 D:\\Rips\\cover.jpg 或 /mnt/rips/cover.jpg。"
+        copy("请填写服务器上的绝对路径。", "Use an absolute path on the server.", "サーバー上の絶対パスを指定してください。")
       ));
     }
     return Promise.resolve(trimmed);
@@ -368,13 +438,10 @@ pub(crate) const BRIDGE_JS: &str = r##"(function () {
 
   function readEventResponse(response) {
     if (response.status === 401) {
-      eventPollDisabled = true;
-      writeToken("");
-      showGate("访问 token 不正确或已失效（可能已在 Blushift 中重新生成），请重新复制后再连接。");
-      throw makeError("WEBUI_UNAUTHORIZED", "访问 token 不正确或已失效");
+      throw unauthorized();
     }
     if (!response.ok) {
-      throw makeError("HTTP_" + response.status, "事件同步失败：HTTP " + response.status);
+      throw makeError("HTTP_" + response.status, copy("事件同步失败", "Event sync failed", "イベントの同期に失敗しました") + " · HTTP " + response.status);
     }
     return response.json();
   }
@@ -388,7 +455,7 @@ pub(crate) const BRIDGE_JS: &str = r##"(function () {
           !Array.isArray(data.cdJob.active) || !Array.isArray(data.cdJob.last) ||
           typeof data.backup !== "object" || !("active" in data.backup) || !("last" in data.backup) ||
           !Array.isArray(data.discProbe.probes)) {
-        throw makeError("WEBUI_STATUS_INVALID", "任务状态响应格式非法");
+        throw makeError("WEBUI_STATUS_INVALID", copy("无法读取任务状态", "Could not read task status", "タスクの状態を取得できません"));
       }
       window.dispatchEvent(new CustomEvent("blushift:webui-task-snapshot", {
         detail: { status: data, requestedAt: requestedAt }
@@ -415,13 +482,13 @@ pub(crate) const BRIDGE_JS: &str = r##"(function () {
       if (response.status === 404) {
         // 旧后端没有事件接口：停用轮询，仅保留本地事件总线（不刷控制台错误）。
         eventPollDisabled = true;
-        throw makeError("WEBUI_EVENTS_UNSUPPORTED", "当前服务端没有事件轮询接口");
+        throw makeError("WEBUI_EVENTS_UNSUPPORTED", copy("服务器不支持事件同步", "Event sync is unavailable on this server", "サーバーがイベント同期に対応していません"));
       }
       return readEventResponse(response);
     }).then(function (payload) {
       if (!payload || payload.ok !== true || !payload.data ||
           !Array.isArray(payload.data.events) || typeof payload.data.latestSeq !== "number") {
-        throw makeError("WEBUI_EVENTS_INVALID", "事件轮询响应格式非法");
+        throw makeError("WEBUI_EVENTS_INVALID", copy("无法读取事件数据", "Could not read event data", "イベントを取得できません"));
       }
       var data = payload.data;
       var latest = data.latestSeq;
@@ -504,7 +571,7 @@ pub(crate) const BRIDGE_JS: &str = r##"(function () {
       case "is_decorated": return Promise.resolve(false);
       case "is_visible": return Promise.resolve(true);
       case "is_enabled": return Promise.resolve(true);
-      case "theme": return Promise.resolve("dark");
+      case "theme": return Promise.resolve(document.documentElement.dataset.theme === "dark" ? "dark" : "light");
       case "scale_factor": return Promise.resolve(window.devicePixelRatio || 1);
       case "inner_size": return Promise.resolve({ width: window.innerWidth, height: window.innerHeight });
       case "outer_size": return Promise.resolve({ width: window.innerWidth, height: window.innerHeight });
@@ -526,7 +593,7 @@ pub(crate) const BRIDGE_JS: &str = r##"(function () {
     if (cmd.indexOf("plugin:") === 0) {
       return Promise.reject(makeError(
         "WEBUI_FEATURE_DISABLED",
-        "当前是 Web 面板：该桌面功能不可用（" + cmd + "）。请在运行 Blushift 的服务器上使用应用窗口操作。"
+        copy("此功能仅在桌面端可用。", "This feature requires the desktop app.", "この機能はデスクトップ版でのみ利用できます。")
       ));
     }
     return request(cmd, args);
@@ -588,8 +655,6 @@ pub(crate) const BRIDGE_JS: &str = r##"(function () {
     } else {
       showGate("");
     }
-  } else {
-    hideGate();
   }
 })();
 "##;

@@ -11,7 +11,7 @@
 //!   无控制字符、≤120 字符、时间严格递增、≤100 小时；时长可读时校验目标 MKV 范围），
 //!   **校验失败不启动 mkvpropedit、不修改目标文件**；
 //! - XML 先写入应用缓存临时文件，`mkvpropedit <mkv> --chapters <xml>` 成功/失败后清理；
-//! - 进程输出有界、超时强杀（复用 `deps::smoke::CommandRunner`，单测注入 Mock）；
+//! - 进程输出有界、超时强杀（复用 `blushift_core::chapter::CommandRunner`，单测注入 Mock）；
 //! - 失败返回 `[MKVPROPEDIT_FAILED]` + stderr 摘要；**不伪造成功**，也不在失败后回写任何
 //!   自造章节（mkvpropedit 自身对 Matroska 头的写入是它的责任边界）；
 //! - 语言猜测：中文 → `chi`、日文假名 → `jpn`、拉丁字母 → `eng`、混合时写多语言标签，
@@ -35,7 +35,7 @@ use blushift_core::platform::paths::{EnvMap, OsFamily, PlatformPaths};
 use blushift_core::platform::tools::{self, Tool};
 
 use crate::deps::env::ProbeEnv;
-use crate::deps::smoke::CommandRunner;
+use blushift_core::chapter::CommandRunner;
 
 use super::split::MkvOperationGuard;
 use super::{cache_dir_for_env, coded, codes};
@@ -327,7 +327,7 @@ fn write_temp_xml(dir: &Path, xml: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn output_excerpt(output: &crate::deps::smoke::CommandOutput) -> String {
+fn output_excerpt(output: &blushift_core::chapter::CommandOutput) -> String {
     let mut text = output.combined();
     text = text.trim().to_string();
     const LIMIT: usize = 2000;
@@ -343,7 +343,7 @@ fn output_excerpt(output: &crate::deps::smoke::CommandOutput) -> String {
 
 /// 校验 → 生成 XML → 调 mkvpropedit 写入。
 ///
-/// `env`：发现环境；`runner`：进程执行器（生产 [`SystemCommandRunner`]，单测 Mock）。
+/// `env`：发现环境；`runner`：进程执行器（生产 [`blushift_core::chapter::SystemCommandRunner`]，单测 Mock）。
 pub fn apply_chapters(
     mkv_path_raw: &str,
     chapters: &[ChapterEntry],
@@ -385,7 +385,7 @@ pub fn apply_chapters(
 
     // 3) 执行；失败返回 mkvpropedit 原始输出摘要。
     let output = runner
-        .run_version(&tool.path, &args, MKVPROPEDIT_TIMEOUT)
+        .run(&tool.path, &args, MKVPROPEDIT_TIMEOUT)
         .map_err(|error| {
             let code = if error.kind() == std::io::ErrorKind::TimedOut {
                 codes::MKVPROPEDIT_TIMEOUT
@@ -433,7 +433,7 @@ pub fn apply_chapters(
 mod tests {
     use super::*;
     use crate::chapter_menu::MAX_CHAPTERS;
-    use crate::deps::smoke::{CommandOutput, SystemCommandRunner};
+    use blushift_core::chapter::{CommandOutput, SystemCommandRunner};
     use crate::deps::test_support::TempDir;
     use std::sync::Mutex;
 
@@ -696,7 +696,7 @@ mod tests {
     }
 
     impl CommandRunner for FakeRunner {
-        fn run_version(
+        fn run(
             &self,
             _exe: &Path,
             args: &[&str],
@@ -847,9 +847,9 @@ mod tests {
     }
 
     /// 真实 mkvpropedit 集成（默认 ignore；设置 `BLUSHIFT_MKVPROPEDIT_INTEGRATION=1`）：
-    /// 用 mkvmerge 造一个真实 Matroska 文件，写入章节后用 `mkvmerge -J` 回读断言。
+    /// 用 mkvmerge 生成 Matroska 文件，写入章节后用 mkvextract 回读名称与时间。
     #[test]
-    #[ignore = "需要已安装 MKVToolNix（mkvmerge/mkvpropedit）；默认不随测试运行"]
+    #[ignore = "需要已安装 MKVToolNix（mkvmerge、mkvpropedit 和 mkvextract）；默认不随测试运行"]
     fn real_mkvpropedit_roundtrip_when_enabled() {
         if std::env::var("BLUSHIFT_MKVPROPEDIT_INTEGRATION")
             .ok()
@@ -867,10 +867,12 @@ mod tests {
                 return;
             }
         };
-        let mkvmerge = tool.path.with_file_name("mkvmerge.exe");
+        let mkvmerge = tool
+            .path
+            .with_file_name(blushift_core::chapter::split::MKVMERGE_EXE);
         assert!(
             mkvmerge.is_file(),
-            "同目录应存在 mkvmerge.exe：{}",
+            "同目录应存在 mkvmerge：{}",
             mkvmerge.display()
         );
         let root = TempDir::new("apply-live");
@@ -897,7 +899,7 @@ mod tests {
         let mkv_path = root.path().join("chapters-test.mkv");
         let runner = SystemCommandRunner;
         let merge = runner
-            .run_version(
+            .run(
                 &mkvmerge,
                 &[
                     "-o",
@@ -929,16 +931,18 @@ mod tests {
         eprintln!("apply outcome: {outcome:?}");
 
         // 用 mkvextract chapters 回读（mkvmerge -J 只给章节数量，不给名称）。
-        let mkvextract = tool.path.with_file_name("mkvextract.exe");
+        let mkvextract = tool
+            .path
+            .with_file_name(format!("mkvextract{}", std::env::consts::EXE_SUFFIX));
         assert!(
             mkvextract.is_file(),
-            "同目录应存在 mkvextract.exe：{}",
+            "同目录应存在 mkvextract：{}",
             mkvextract.display()
         );
         let extracted = runner
-            .run_version(
+            .run(
                 &mkvextract,
-                &["chapters", mkv_path.to_str().unwrap()],
+                &[mkv_path.to_str().unwrap(), "chapters"],
                 Duration::from_secs(60),
             )
             .expect("mkvextract chapters");

@@ -12,6 +12,7 @@
 
 use std::env;
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
 
 #[path = "src/dist_guard.rs"]
@@ -62,17 +63,33 @@ fn main() {
         }
     };
 
-    let mut code = String::new();
-    code.push_str("pub static EMBEDDED_DIST_ASSETS: &[(&str, &[u8], &str)] = &[\n");
-    for (rel, full, mime) in &entries {
+    let mut code = format!("static FILES: [EmbeddedFile; {}] = [\n", entries.len());
+    for (i, (rel, full, mime)) in entries.iter().enumerate() {
         println!("cargo:rerun-if-changed={}", full.display());
-        let abs = fs::canonicalize(full).unwrap_or_else(|_| full.clone());
+        // Only immutable JS/CSS is eligible. Keep the index available for
+        // bridge injection and never compress user data or API responses.
+        let mut source = full.clone();
+        let mut plain_len = 0;
+        if matches!(rel.rsplit('.').next(), Some("css" | "js" | "mjs")) {
+            let bytes = fs::read(full).expect("read frontend asset");
+            if bytes.len() >= 4096 {
+                let mut encoder =
+                    flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+                encoder.write_all(&bytes).expect("compress frontend asset");
+                let gzip = encoder.finish().expect("finish frontend asset");
+                if gzip.len() < bytes.len() {
+                    source = out_dir.join(format!("webui-{i}.gz"));
+                    fs::write(&source, gzip).expect("write compressed frontend asset");
+                    plain_len = bytes.len();
+                }
+            }
+        }
+        let abs = fs::canonicalize(&source).unwrap_or(source);
         let abs_str = abs.to_string_lossy();
         // Strip Windows verbatim prefix `\\?\` so include_bytes! stays clean everywhere.
         let clean_abs = abs_str.strip_prefix(r"\\?\").unwrap_or(&abs_str);
         code.push_str(&format!(
-            "    ({:?}, include_bytes!({:?}), {:?}),\n",
-            rel, clean_abs, mime
+            "    EmbeddedFile::new({rel:?}, include_bytes!({clean_abs:?}), {mime:?}, {plain_len}),\n",
         ));
     }
     code.push_str("];\n");

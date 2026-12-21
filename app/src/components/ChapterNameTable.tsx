@@ -2,12 +2,14 @@ import { tr } from "../i18n/text.ts";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent, MouseEvent, PointerEvent, SetStateAction } from "react";
 import {
-  formatChapterTimestamp, isPlaceholderChapterName, moveChapterName, resetChapterRowToCandidate,
+  chapterCandidateSourceLabel, formatChapterTimestamp, hasFixedChapterCandidate,
+  isPlaceholderChapterName, moveChapterName, resetChapterRowToCandidate,
   CHAPTER_NAME_MAX_LENGTH, type ChapterOcrRow,
 } from "../lib/chapterOcr";
 
 interface Props {
   rows: ChapterOcrRow[];
+  embedded?: boolean;
   locked: boolean;
   inputs: Map<number, HTMLInputElement>;
   onFocus: (index: number) => void;
@@ -113,7 +115,7 @@ function useNameDrag(rows: ChapterOcrRow[], locked: boolean, move: (from: number
   return { table, drag, handle };
 }
 
-export function ChapterNameTable({ rows, locked, inputs, onFocus, onBlur, onHistory, onEdit }: Props) {
+export function ChapterNameTable({ rows, embedded, locked, inputs, onFocus, onBlur, onHistory, onEdit }: Props) {
   const active = rows.filter((row) => !row.exclusion);
   const [jump, setJump] = useState<{ from: number; value: string } | null>(null);
   const [announcement, setAnnouncement] = useState("");
@@ -229,7 +231,7 @@ export function ChapterNameTable({ rows, locked, inputs, onFocus, onBlur, onHist
                       </button>
                     )}
                   </td>
-                  <td className="chapter-ocr-time" title={tr("原盘第 {0} 章", row.index + 1)}>{time}</td>
+                  <td className="chapter-ocr-time" title={embedded ? tr("MKV 第 {0} 章", row.index + 1) : tr("原盘第 {0} 章", row.index + 1)}>{time}</td>
                   <td>
                     <input
                       ref={(element) => {
@@ -257,7 +259,8 @@ export function ChapterNameTable({ rows, locked, inputs, onFocus, onBlur, onHist
                     />
                   </td>
                   <td className="chapter-ocr-status">
-                    {status === "excluded" ? tr("已排除") : status === "edited" ? tr("已改") : status === "padded" ? tr("待核对") : tr("已识别")}
+                    {status === "excluded" ? tr("已排除") : status === "edited" ? tr("已改") : status === "padded" ? tr("待核对")
+                      : hasFixedChapterCandidate(row) ? chapterCandidateSourceLabel(row.candidateSource) : tr("已识别")}
                   </td>
                   <td className="chapter-ocr-row-actions">
                     {row.edited && !row.exclusion && (

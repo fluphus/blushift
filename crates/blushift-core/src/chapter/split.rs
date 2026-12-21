@@ -1134,7 +1134,7 @@ pub fn run_mkv_split(
 /// progress/warning messages English on non-English Windows locales. On Linux (e.g. Ubuntu
 /// MKVToolNix 97+), `en` is the built-in default rather than a separate `.mo` translation file,
 /// so passing `--ui-language en` fails with `There is no translation available for 'en'.` (exit 2).
-/// On non-Windows we instead set `LC_ALL=C` / `LANG=C` / `LANGUAGE=C` on the child process.
+/// On Unix use the UTF-8 C locale and English tool messages.
 pub const MKVMERGE_USES_UI_LANGUAGE_EN: bool = cfg!(windows);
 
 /// Configure deterministic English output for a `mkvmerge` child process across platforms.
@@ -1145,11 +1145,42 @@ pub fn configure_mkvmerge_locale(command: &mut Command) {
     }
     #[cfg(not(windows))]
     {
-        command
-            .env("LC_ALL", "C")
-            .env("LANG", "C")
-            .env("LANGUAGE", "C");
+        super::configure_mkvtoolnix_locale(command);
     }
+}
+
+/// mkvmerge has no capability flag for splittable tracks. Only classify an
+/// explicit refusal from the tool, whose output language we set above. Do not
+/// predict support from the codec name or drop a track to retry the split.
+pub fn mkvmerge_split_failure(status: Option<i32>, stdout: &str, stderr: &str) -> String {
+    if status == Some(2) {
+        for line in stdout.lines().chain(stderr.lines()) {
+            let Some((track, source)) = line
+                .trim()
+                .strip_prefix("Error: The track ID ")
+                .and_then(|s| s.split_once(" from the file "))
+            else {
+                continue;
+            };
+            let Ok(id) = track.parse::<u32>() else {
+                continue;
+            };
+            if source.ends_with(" cannot be split. Splitting tracks of this type is not supported.")
+            {
+                return coded(
+                    codes::MKV_SPLIT_UNSUPPORTED_TRACK,
+                    format!("mkvmerge 不支持拆分轨道 {id}。原文件未改动，可保留整片并用章节导航。"),
+                );
+            }
+        }
+    }
+    coded(
+        codes::MKVMERGE_FAILED,
+        format!(
+            "mkvmerge 分割失败（退出码 {status:?}）：{}",
+            combined_excerpt(stdout, stderr)
+        ),
+    )
 }
 
 /// Build the `mkvmerge` split argument list matching [`configure_mkvmerge_locale`] + split args.
@@ -1264,15 +1295,7 @@ fn execute_split(
                 );
             }
         }
-        other => {
-            return Err(coded(
-                codes::MKVMERGE_FAILED,
-                format!(
-                    "mkvmerge 分割失败（退出码 {other:?}）：{}",
-                    combined_excerpt(&run.stdout, &run.stderr)
-                ),
-            ));
-        }
+        other => return Err(mkvmerge_split_failure(other, &run.stdout, &run.stderr)),
     }
 
     // 5) Verify every expected staging artifact exists and is non-empty before moving.
@@ -2357,6 +2380,30 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_track_is_distinct_from_other_mkvmerge_errors() {
+        let line = "Error: The track ID 12 from the file '演唱会.mkv' cannot be split. Splitting tracks of this type is not supported.";
+        for (stdout, stderr) in [
+            (format!("progress\r\n{line}\r\n"), ""),
+            (String::new(), line),
+        ] {
+            let error = mkvmerge_split_failure(Some(2), &stdout, stderr);
+            assert!(error.starts_with("[MKV_SPLIT_UNSUPPORTED_TRACK]"));
+            assert!(error.contains("12"));
+            assert!(!error.contains("演唱会.mkv"));
+        }
+        for (status, text) in [
+            (None, line),
+            (Some(2), "Error: cannot open the file 'cannot be split.mkv'"),
+            (
+                Some(2),
+                "Error: The track ID 0 from the file 'test.mkv' is not valid.",
+            ),
+        ] {
+            assert!(mkvmerge_split_failure(status, text, "").starts_with("[MKVMERGE_FAILED]"));
+        }
+    }
+
+    #[test]
     fn mkvmerge_locale_and_argv_omit_ui_language_on_non_windows() {
         let staging = Path::new("/tmp/part.mkv");
         let source = Path::new("/tmp/source.mkv");
@@ -2399,8 +2446,9 @@ mod tests {
                     )
                 })
                 .collect();
-            assert!(envs.contains(&("LC_ALL".to_string(), Some("C".to_string()))));
-            assert!(envs.contains(&("LANG".to_string(), Some("C".to_string()))));
+            assert!(envs.contains(&("LC_ALL".to_string(), Some("C.UTF-8".to_string()))));
+            assert!(envs.contains(&("LANG".to_string(), Some("C.UTF-8".to_string()))));
+            assert!(envs.contains(&("LANGUAGE".to_string(), Some("C".to_string()))));
         }
     }
 }

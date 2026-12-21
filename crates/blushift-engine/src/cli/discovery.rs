@@ -52,6 +52,7 @@ pub(super) fn run_capabilities(args: &[String], context: &CliContext) -> CliOutc
         let id = name.replace([' ', '-'], "_");
         let registry_id = match name {
             "drives" => "disc_list_drives",
+            "history" => "capture_history_list",
             "disc probe" => "disc_probe_drive",
             "disc titles" => "disc_list_titles",
             "disc rip" => "makemkv_rip_start",
@@ -160,6 +161,28 @@ fn extend_schema(program: &str, schema: &mut Value) {
         .expect("core export command");
     export["usage"] = json!(export_usage);
     export["flags"] = rip_flags;
+    let scan = commands
+        .iter_mut()
+        .find(|entry| entry["name"] == "chapter scan")
+        .expect("core chapter scan command");
+    let extra = " 也支持本机 MKV 内嵌章节和章名。读取 MKV 时省略 --mpls。";
+    scan["description"] = json!(format!(
+        "{}{extra}",
+        scan["description"].as_str().unwrap_or("")
+    ));
+    if let Some(flags) = scan["flags"].as_array_mut() {
+        for flag in flags.iter_mut().filter(|flag| flag["name"] == "--source") {
+            flag["description"] = json!(format!(
+                "{}{extra}",
+                flag["description"].as_str().unwrap_or("")
+            ));
+        }
+    }
+    if let Some(examples) = scan["examples"].as_array_mut() {
+        examples.push(json!(format!(
+            "{program} chapter scan --source /media/show.mkv --json"
+        )));
+    }
     commands.extend(engine_commands(program));
     let cd_request_schema = commands
         .iter()
@@ -202,6 +225,16 @@ fn engine_commands(program: &str) -> Vec<Value> {
             false,
             vec![json_flag(), help_flag()],
             vec![format!("{program} drives --json")],
+        ),
+        schema_command_entry(
+            "history",
+            "history [--json]",
+            "读取本机最近的抓取记录。无需插盘，不检查输出文件。",
+            false,
+            false,
+            false,
+            vec![json_flag(), help_flag()],
+            vec![format!("{program} history --json")],
         ),
         schema_command_entry(
             "cd probe",

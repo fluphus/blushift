@@ -76,6 +76,7 @@
 /* 目标标题、引擎与语言 */
 
 .chapter-ocr-target-select,
+.chapter-ocr .chapter-timeline-source,
 .chapter-ocr-engine-select,
 .chapter-ocr-language {
   display: inline-flex;
@@ -90,6 +91,10 @@
 .chapter-ocr-target-select select {
   max-width: min(560px, 100%);
 }
+
+.chapter-ocr .chapter-timeline-source select { max-width: 100%; }
+.chapter-ocr .chapter-guide { overflow-wrap: anywhere; }
+.chapter-ocr .chapter-guide strong { color: var(--text); font-weight: 500; }
 
 .chapter-ocr-engine-select select {
   max-width: min(320px, 100%);
@@ -526,6 +531,9 @@
 .chapter-ocr-actions-utils {
   margin-left: auto;
 }
+
+.chapter-ocr[data-timeline="mkv"] .chapter-ocr-actions { padding-block: 4px; }
+.chapter-ocr[data-timeline="mkv"] :is(.chapter-ocr-actions-steps, .chapter-ocr-actions-utils) { width: auto; }
 
 .chapter-ocr-running-badge {
   display: inline-flex;
@@ -1102,7 +1110,8 @@
 }
 
 .chapter-ocr-apply-meta .mono {
-  white-space: nowrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .chapter-ocr-success {

@@ -63,6 +63,21 @@ function scan(source, playlist, starts = [0, 9_000_000_000, 29_000_000_000], can
   };
 }
 
+const embeddedGuide = {
+  titleId: 0, kind: "Episode", name: "连播测试", season: 2, episode: 3, endEpisode: 4,
+  chapterNames: ["不覆盖片头", "第二章", "第三章", "盘表中场", "", "不覆盖片尾"],
+};
+const historyProps = (path) => ({
+  mkvPath: path, mkvFileName: path.split("/").pop(), source: path, titles: null, guideMatch: embeddedGuide,
+});
+function embeddedScan(path) {
+  return {
+    ...scan(path, 0, [0, 9, 16, 29, 37, 52].map((s) => s * 1e9)),
+    playlistId: null, playlistPath: path, timestampSource: "mkv",
+    embeddedNames: ["内嵌片头", "", "", "", "", "内嵌片尾"],
+  };
+}
+
 function recognized(imagePath, title) {
   return {
     imagePath, engine: "paddle", engineDetail: "", warnings: [], lines: [],
@@ -87,7 +102,8 @@ window.__TAURI_INTERNALS__ = {
         host: "webui", commands: {}, smbBaseUrl: "",
         features: { menuCapture: false, playback: false, depsInstall: false },
       };
-      case "chapter_scan": return scan(args.source, args.mplsId ?? 101);
+      case "chapter_scan": return /\.mkv$/i.test(args.source)
+        ? embeddedScan(args.source) : scan(args.source, args.mplsId ?? 101);
       case "chapter_preview": return imageData;
       case "chapter_preview_window": return;
       case "chapter_apply": return { chaptersWritten: args.chapters.length, message: "测试写入", toolPath: "/test" };
@@ -344,7 +360,7 @@ async function verifyWebUiCache() {
   const target = { resultTitle: { titleId: first.id, sourceMpls: first.sourceMpls } };
   const pathInput = () => surface.querySelector('[aria-label="服务器菜单截图路径"]');
   await render(target, "web", true);
-  check(textVisible("cache/chapter-menu"), "WebUI 应提示截图缓存位置");
+  check(textVisible("cache/chapter-menu") && !action("browse-cache"), "WebUI 应提示主机的缓存位置，不提供本机文件选择");
   await fill(pathInput(), "/server/private/outside.png");
   const deniedPreview = defer("chapter_preview");
   await click(buttonByName("使用该截图"));
@@ -814,11 +830,227 @@ async function verifyAiRecognition() {
   await render(target, "after-web");
 }
 
+async function verifyEmbeddedMkvAndGuide() {
+  const path = "/rips/History.mkv";
+  const history = historyProps(path);
+  const names = () => [...surface.querySelectorAll("[data-chapter-row-input]")].map((item) => item.value).join("|");
+  const writes = seen("chapter_apply").length;
+  const requests = seen("chapter_ocr").length;
+  const modelRequests = seen("chapter_ai_ocr").length;
+  await render(history, "embedded");
+  check(last("chapter_scan").source === path && last("chapter_scan").mplsId === null,
+    "历史优先直接读取本机 MKV，不传旧播放列表");
+  check(!targetSelect() && !action("play-menu") && !action("restart-menu") && !action("capture"),
+    "历史不应提供不可用的光盘菜单操作");
+  check(names() === "内嵌片头|Chapter 2|Chapter 3|Chapter 4|Chapter 5|内嵌片尾", "内嵌名应逐章保留");
+  await fill(rowName(1), "手改");
+  await fill(rowName(2), "");
+  await render({ ...history, guideMatch: { ...embeddedGuide, chapterNames: ["a", "b"] } }, "embedded");
+  check(textVisible("盘表 2 章，时间轴 6 章") && !action("fill-guide-names") && rowName(1).value === "手改",
+    "章数冲突时禁用填空，并保留当前草稿");
+  await render(history, "embedded");
+  check(action("fill-guide-names")?.textContent.includes("（1）"), "已填、手动清空、内嵌名均不计入可填空位");
+  await click(action("fill-guide-names"));
+  check(names() === "内嵌片头|手改||盘表中场|Chapter 5|内嵌片尾" && textVisible("盘表 · 连播测试"),
+    "盘表只补未手改的空位，并注明来源");
+  await click(action("undo"));
+  check(rowName(3).value === "Chapter 4", "可一步撤销盘表填空");
+  await click(action("redo"));
+  await click(action("manual-scan"));
+  check(rowName(3).value === "盘表中场" && rowName(1).value === "手改", "相同时间轴的重读不能丢失校对");
+  check(seen("chapter_ocr").length === requests && seen("chapter_ai_ocr").length === modelRequests &&
+    seen("chapter_apply").length === writes, "读取和盘表填空不会触发 OCR、模型请求或写入");
+  await click(action("cached-menu"));
+  const outside = defer("dialog_pick_file");
+  const denied = defer("chapter_preview");
+  await click(action("browse-cache"));
+  check(last("dialog_pick_file").options.filters[0].extensions.join(",") === "png,jpg,jpeg,webp",
+    "仅提供后端支持的截图类型");
+  await settle(outside, "/outside/menu.png");
+  await act(() => denied.reject("[OCR_INPUT_INVALID] 只允许读取章节菜单截图缓存"));
+  check(!action("recognize") && rowName(1).value === "手改" && textVisible("只允许读取章节菜单截图缓存"),
+    "桌面浏览同样先做缓存路径校验，选错文件不影响章节校对");
+  const pick = defer("dialog_pick_file");
+  await click(action("browse-cache"));
+  await settle(pick, cacheShot);
+  check(last("chapter_preview").imagePath === cacheShot && !action("recognize").disabled,
+    "浏览选择的有效截图经预览校验后才可识别");
+  await click(action("cached-menu"));
+  const cancel = defer("dialog_pick_file");
+  const previews = seen("chapter_preview").length;
+  await click(action("browse-cache"));
+  check(last("dialog_pick_file").options.defaultPath === cacheShot, "浏览下一页时定位到已校验的缓存截图");
+  await settle(cancel, null);
+  check(seen("chapter_preview").length === previews && !action("recognize").disabled &&
+    surface.querySelector('[aria-label="菜单截图路径"]').value === cacheShot, "取消选择保留上一次有效截图");
+  const pending = defer("chapter_ocr");
+  await click(action("recognize"));
+  const cells = Array.from({ length: 6 }, (_, index) => ({
+    name: "OCR " + (index + 1), index, label: null, padded: false, source: "text",
+  }));
+  const forward = [0, 1, 2, 3, 4, 5];
+  const reverse = [...forward].reverse();
+  await settle(pending, {
+    ...recognized(cacheShot, "OCR"), readingOrder: "row-ltr", candidates: cells,
+    layout: { cells, orders: { "row-ltr": forward, "row-rtl": reverse, "column-ltr": forward, "column-rtl": reverse } },
+  });
+  check(names() === "内嵌片头|手改||盘表中场|OCR 5|内嵌片尾" && action("apply").disabled,
+    "OCR 可补空，内嵌名、盘表名和手工校正保持原样，空名仍阻止写入");
+  await act(() => {
+    const selectOrder = surface.querySelector('[aria-label="无编号菜单排序"]');
+    selectOrder.value = "row-rtl";
+    selectOrder.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  check(names() === "内嵌片头|手改||盘表中场|OCR 2|内嵌片尾", "改排序后仅更新 OCR 候选");
+  await fill(rowName(2), "补写");
+  await key(rowName(3), "ArrowDown", { altKey: true });
+  check(names() === "内嵌片头|手改|补写|OCR 2|盘表中场|内嵌片尾", "内嵌时间轴照常支持顺序纠错");
+  check(seen("chapter_apply").length === writes, "校对不自动写盘");
+  await click(action("apply"));
+  const payload = last("chapter_apply");
+  check(payload.mkvPath === path && payload.chapters.every((item, index) =>
+    item.startNs === embeddedScan(path).chapters[index].startNs && item.name === rowName(index).value),
+  "显式写入只提交当前 MKV 的原始章点与校对名");
+}
+
+async function verifyEmbeddedStaleReads() {
+  const fileA = "/rips/A.mkv";
+  const fileB = "/rips/B.mkv";
+  const old = defer("chapter_scan");
+  await render(historyProps(fileA), "embedded-stale");
+  const current = defer("chapter_scan");
+  await render(historyProps(fileB), "embedded-stale");
+  await settle(old, embeddedScan(fileA));
+  check(!rowName(0) && action("manual-scan").disabled, "过期 MKV 扫描不能结束新文件的读取");
+  await settle(current, embeddedScan(fileB));
+  check(rowName(0) && !action("manual-scan").disabled, "只采用当前 MKV 返回的时间轴");
+  await fill(rowName(1), "保留我的校对");
+  const unavailable = defer("chapter_scan");
+  await click(action("manual-scan"));
+  await act(() => { unavailable.reject("[CHAPTER_IO_FAILED] 测试读取失败"); });
+  check(rowName(1)?.value === "保留我的校对" && action("apply").disabled && !action("fill-guide-names"),
+    "读取失败时保留草稿但暂停写入，不允许对旧时间轴继续应用盘表");
+  const updated = defer("chapter_scan");
+  await click(action("manual-scan"));
+  await settle(updated, { ...embeddedScan(fileB), embeddedNames: ["新片头", "不可覆盖", "第三章已保存", "", "", "内嵌片尾"] });
+  check(rowName(0)?.value === "新片头" && rowName(1)?.value === "保留我的校对" &&
+    rowName(2)?.value === "第三章已保存" && !action("apply").disabled,
+    "重新读取更新未编辑的内嵌名，保留已改内容并恢复写入");
+  const wrong = defer("chapter_scan");
+  await click(action("manual-scan"));
+  await settle(wrong, scan(fileB, 101));
+  check(rowName(1)?.value === "保留我的校对" && action("apply").disabled && textVisible("与当前 MKV 不匹配"),
+    "拒绝伪装成同一路径的 MPLS 返回，保留原校对供恢复");
+  await click(action("manual-scan"));
+  await click(action("cached-menu"));
+  await fill(surface.querySelector('[aria-label="菜单截图路径"]'), cacheShot);
+  await click(buttonByName("使用该截图"));
+  const changed = embeddedScan(fileB);
+  changed.chapters[2].startNs += 1;
+  const ocrCalls = seen("chapter_ocr").length;
+  const beforeOcr = defer("chapter_scan");
+  await click(action("recognize"));
+  await settle(beforeOcr, changed);
+  check(seen("chapter_ocr").length === ocrCalls && action("apply").disabled && rowName(1)?.value === "保留我的校对",
+    "识别前发现同路径文件时间轴已变，不清掉手改，不继续识别或写入");
+  await click(action("manual-scan"));
+  check(!action("apply").disabled && rowName(1)?.value === "保留我的校对", "原时间轴重新核实后恢复可写草稿");
+  const obsolete = defer("chapter_ocr");
+  await click(action("recognize"));
+  await render(historyProps(fileA), "embedded-stale");
+  await settle(obsolete, { ...recognized(cacheShot, "旧名称"),
+    candidates: [{ index: 2, name: "旧名称", source: "number_label", label: 3, padded: false }] });
+  check(rowName(2)?.value === "Chapter 3" && rowName(1)?.value === "Chapter 2" && !textVisible("旧名称"),
+    "切换历史文件后旧 OCR 响应和校对均不可串用");
+  await click(action("cached-menu"));
+  const pick = defer("dialog_pick_file");
+  const previews = seen("chapter_preview").length;
+  await click(action("browse-cache"));
+  await render(historyProps(fileB), "embedded-stale");
+  await settle(pick, cacheShot);
+  check(seen("chapter_preview").length === previews && !action("recognize"),
+    "换文件后迟到的截图选择不能触发预览或启用识别");
+
+  const options = { allowPickTargetMkv: true, resultTitle: { titleId: 0, sourceMpls: 101 } };
+  await render(options, "source-choice");
+  const choose = (value) => act(() => {
+    const picker = action("timeline-source");
+    picker.value = value;
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const staleMpls = defer("chapter_scan");
+  await click(action("manual-scan"));
+  await choose("mkv");
+  check(last("chapter_scan").source === defaults.mkvPath && last("chapter_scan").mplsId === null && rowName(5),
+    "保留原盘时也可改读浏览选择的 MKV");
+  await settle(staleMpls, scan(defaults.source, 101));
+  check(rowName(5)?.value === "内嵌片尾", "切换来源后忽略迟到的原盘读取");
+  await fill(rowName(0), "文件A的名称");
+  await render({ ...options, source: "", sourceReason: "已退盘", sourceScope: "changed" }, "source-choice");
+  check(rowName(0)?.value === "文件A的名称", "已在 MKV 上校对时退盘不影响其草稿");
+  await render(options, "source-choice");
+  await choose("mpls");
+  check(!rowName(0) && targetSelect()?.value === "0", "切回原盘时不能借用 MKV 草稿");
+  await render({ ...options, source: "", sourceReason: "已退盘" }, "no-disc");
+  await fill(rowName(1), "无盘模式");
+  await render(options, "no-disc");
+  check(action("timeline-source")?.value === "mkv" && rowName(1)?.value === "无盘模式",
+    "无盘时读取的 MKV 不因插入另一张盘而更换来源");
+}
+
+async function verifyEmbeddedSplit() {
+  const path = "/rips/Series.mkv";
+  const opts = { ...defaults, ...historyProps(path) };
+  const show = async (props = opts) => act(() => root.render(<MkvSplitCard {...props} />));
+  const names = () => [...surface.querySelectorAll(".mkv-split-title-input")];
+  const files = () => [...surface.querySelectorAll(".mkv-split-output-name")].map((item) => item.textContent);
+  const submit = () => surface.querySelector(".mkv-split-export");
+  const exported = seen("chapter_mkv_split").length;
+  const old = defer("chapter_scan");
+  await show({ ...opts, ...historyProps("/rips/Old.mkv") });
+  const current = defer("chapter_scan");
+  await show();
+  await settle(old, embeddedScan("/rips/Old.mkv"));
+  check(!names().length && submit().disabled, "拆分不能借用旧文件时间轴");
+  await settle(current, embeddedScan(path));
+  check(!surface.querySelector(".mkv-split-title-select") && !surface.querySelector(".mkv-split-mode-row") &&
+    textVisible("S02E03–E04") && names().length === 1 && submit().disabled, "内嵌模式隐藏播放列表和空片段，不自动分集");
+  await click(action("guide-numbering"));
+  check(files()[0].includes("S02E03") && names().length === 1, "采用集号不擅自设置切点");
+  await click(action("guide-cuts"));
+  check(files().length === 2 && files()[1].includes("S02E04") && textVisible("0:00:29") && !submit().disabled,
+    "按实际章点而非计算的平均时长分集");
+  await fill(names()[0], "手工标题");
+  await show({ ...opts, guideMatch: { ...embeddedGuide, chapterNames: ["冲突"] } });
+  check(!action("guide-cuts") && textVisible("盘表 1 章，时间轴 6 章") && names()[0].value === "手工标题",
+    "盘表冲突不可改动既有拆分计划");
+  await show();
+  await click(surface.querySelector(".mkv-split-each"));
+  await fill(names()[1], "保留此输入");
+  await click(action("fill-guide-titles"));
+  check(names().map((item) => item.value).join("|") === "|保留此输入|第三章|盘表中场||",
+    "逐章套用盘表保留内嵌槽位、已有标题与空值");
+  await click(action("use-reviewed-names"));
+  check(names()[0].value === "内嵌片头" && names()[5].value === "内嵌片尾", "无需先打开命名卡也能逐章导入内嵌名");
+  await click(action("guide-cuts"));
+  check(names()[0].value === "手工标题" && files()[0].includes("S02E03"), "返回相同分集范围时找回原来的标题和集号");
+  check(seen("chapter_mkv_split").length === exported, "采用切点或名称不能自动导出");
+  const oldSplit = defer("chapter_mkv_split");
+  await click(submit());
+  await show({ ...opts, ...historyProps("/rips/Unrelated.mkv"), guideMatch: null });
+  await settle(oldSplit, { warnings: [], outputs: [], message: "上一个文件的导出" });
+  check(files().length === 1 && files()[0].includes("Unrelated - E01") && !textVisible("上一个文件的导出"),
+    "文件变化后不得继承盘表集号、旧切点或旧导出结果");
+}
+
 async function run() {
   await verifyResultBindingAndReread();
   await verifyStaleScanAndCapture();
   await verifyStaleOcrAndApply();
   await verifyDirectPlaylistsAndPicker();
+  await verifyEmbeddedMkvAndGuide();
+  await verifyEmbeddedStaleReads();
+  await verifyEmbeddedSplit();
   await verifyCorrection();
   await verifyAiRecognition();
   await verifySplitDiscoveryAndFileAccess();

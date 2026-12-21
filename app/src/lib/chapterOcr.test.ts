@@ -29,6 +29,7 @@ import {
   buildManualChapterRows,
   chapterCandidateSourceLabel,
   chapterErrorCode,
+  chapterGuideForTarget,
   chapterMkvOutputs,
   chapterOcrEngineHint,
   chapterOcrEngineLabel,
@@ -48,6 +49,7 @@ import {
   describePaddleInstallResult,
   editedChapterRowCount,
   fallbackChapterName,
+  fillChapterGuideNames,
   fillEmptyAndPlaceholderDefaults,
   formatChapterTimestamp,
   formatPaddleBytes,
@@ -63,8 +65,10 @@ import {
   moveChapterName,
   renumberDefaultNames,
   chapterNamesForSplit,
+  chapterSplitNameSources,
   sameChapterTimeline,
   isChapterScanFor,
+  isLocalChapterMkv,
   looksLikeEpisodeMenu,
   menuLineName,
   orderedOcrCandidates,
@@ -1553,6 +1557,99 @@ eq(
   eq("英文行保留单词间距", menuLineName("  The Last Train  "), "The Last Train");
   eq("Linux 不误报 Windows 语言选项", describeChapterOcrLanguageUsage("auto",
     makePaddleStatus({ windowsOcrSupported: false, available: false })).appliesNow, false);
+}
+
+// 同样的章点可能来自原盘、历史或另一份 MKV。文件、来源和原始顺序都必须匹配。
+{
+  const path = "C:\\Rips\\演唱会.MKV";
+  const embedded: ChapterScanDto = {
+    ...scan, source: path, playlistPath: path, playlistId: null, timestampSource: "mkv",
+    playitemCount: 0, embeddedNames: ["  序章  ", "", "Chapter 03"],
+  };
+  for (const valid of [path, "D:/rips/Show.mkv", "/media/shows/main.mkv"]) {
+    check("本机绝对路径可作为 MKV 来源", isLocalChapterMkv(valid));
+    check("MKV 无播放列表且回显同一文件", isChapterScanFor({ ...embedded, source: valid, playlistPath: valid }, " " + valid, null));
+  }
+  for (const invalid of ["clip.mkv", "C:clip.mkv", "file:///clip.mkv", "//host/share/clip.mkv",
+    "\\\\server\\share\\clip.mkv", "\\\\.\\F:\\clip.mkv", "D:/bad.mkv.iso", "/tmp/\u0000.mkv", "D:/rips/../clip.mkv"]) {
+    check("仅允许本地 MKV 绝对路径", !isLocalChapterMkv(invalid));
+    check("拒绝非本机 MKV 来源", !isChapterScanFor({ ...embedded, source: invalid, playlistPath: invalid }, invalid, null));
+  }
+  check("MKV 不接受手选播放列表", !isChapterScanFor(embedded, path, 0));
+  check("MKV 不接受旧光盘响应", !isChapterScanFor(scan, path, null));
+  check("光盘不接受 MKV 响应", !isChapterScanFor(embedded, scan.source, null));
+  check("相同文件名也要核对路径", !isChapterScanFor(embedded, "D:\\Rips\\演唱会.MKV", null));
+  check("不同时间来源不可共用草稿", !sameChapterTimeline(embedded, scan));
+  check("内嵌名变化不改变同一时间轴", sameChapterTimeline(embedded, { ...embedded, embeddedNames: ["a", "b", "c"] }));
+  for (const change of [
+    { source: "D:\\Rips\\演唱会.MKV" }, { playlistPath: "C:\\Rips\\another.mkv" }, { playlistId: "00000" },
+    { timestampSource: "mpls" }, { timestampSource: "menu" }, { embeddedNames: ["a", "b"] },
+    { embeddedNames: undefined }, { embeddedNames: ["a", null, "c"] as unknown as string[] },
+    { playitems: [{}] as ChapterScanDto["playitems"] },
+    { chapters: chapters.map((mark) => ({ ...mark, index: mark.index + 1 })) },
+    { chapters: chapters.map((mark) => ({ ...mark, startNs: 0 })) },
+    { chapters: chapters.map((mark) => ({ ...mark, durationNs: 0 })) },
+    { chapters: chapters.map((mark) => ({ ...mark, durationNs: mark.durationNs + 1 })) },
+    { totalDurationNs: chapters[2].startNs + 1 },
+  ]) {
+    const wrong = { ...embedded, ...change };
+    check("错配扫描不被采用", !isChapterScanFor(wrong, path, null) && !sameChapterTimeline(embedded, wrong));
+  }
+  const rows = buildManualChapterRows(embedded);
+  eq("内嵌名逐章对应，空位可补，内嵌默认形名称保持原值", rows.map((row) => [row.name, row.candidateSource, row.padded]),
+    [["序章", "embedded", false], ["Chapter 2", null, true], ["Chapter 03", "embedded", false]]);
+  eq("MPLS 不借用碰巧携带的内嵌名", buildManualChapterRows({ ...scan, embeddedNames: embedded.embeddedNames })[0].name, "Chapter 1");
+  eq("内嵌章摘要标明时间来源", chapterScanSummary(embedded).includes("MKV 内嵌章节"), true);
+  const read = buildChapterOcrRows(embedded, { ...ocr, candidates: makeCandidates(["a", "b", "c"]) });
+  eq("首次直接 OCR 也只填内嵌空位", read.map((row) => row.name), ["序章", "b", "Chapter 03"]);
+  const corrected = rows.map((row, i) => i ? row : { ...row, name: "手工校对", edited: true });
+  const merged = buildChapterOcrRows(embedded, ocr, corrected);
+  eq("重新 OCR 优先保留手改和内嵌名", merged.map((row) => row.name), ["手工校对", "The Journey", "Chapter 03"]);
+  eq("手改可恢复最初的内嵌候选", resetChapterRowToCandidate(merged[0]).name, "序章");
+  eq("命名草稿只借给同一 MKV", chapterNamesForSplit({ mkvPath: path, scan: embedded, rows: merged }, path, embedded).size, 2);
+  eq("相同草稿和目标不能绕过扫描文件校验",
+    chapterNamesForSplit({ mkvPath: "/wrong.mkv", scan: embedded, rows: merged }, "/wrong.mkv", embedded).size, 0);
+  const available = chapterSplitNameSources(null, path, embedded, ["a", "b", "c"]);
+  eq("逐章拆分可直接取内嵌名，跳过占位名", [...available.names], [[0, "序章"]]);
+  eq("逐章拆分的盘表只填空位", [...available.guide], [[chapters[1].startNs, "b"]]);
+  const cleared = rows.map((row, i) => i === 1 ? { ...row, edited: true, name: "" } : row);
+  eq("校对稿故意清空的原位不可用于拆分填空",
+    chapterSplitNameSources({ mkvPath: path, scan: embedded, rows: cleared }, path, embedded, ["a", "b", "c"]).guide.size, 0);
+}
+
+{
+  const guide = { titleId: 0, kind: "Episode", name: "盘表测试", season: 1, episode: 5, endEpisode: 6, chapterNames: ["甲", "乙", "丙"] };
+  check("绑定标题 0 时可用盘表", chapterGuideForTarget(guide, 0) === guide);
+  check("历史已由父级单标题绑定", chapterGuideForTarget(guide, undefined) === guide);
+  check("未确认归属、换标题、无匹配时不可复用", chapterGuideForTarget(guide, null) === null &&
+    chapterGuideForTarget(guide, 5) === null && chapterGuideForTarget(undefined, 0) === null);
+  const names = guide.chapterNames;
+  const empty = buildManualChapterRows(scan);
+  for (const mismatch of [[], ["甲", "乙"], [...names, "丁"]]) {
+    const result = fillChapterGuideNames(scan, empty, mismatch);
+    check("章数冲突完全不填", result.count === 0 && !result.aligned && result.rows === empty);
+  }
+  const stale = empty.map((row, i) => i === 1 ? { ...row, startNs: row.startNs + 1 } : row);
+  check("同章数也不套用错位时间轴", !fillChapterGuideNames(scan, stale, names).aligned);
+  check("盘表不填入超出总时长的原盘章点",
+    !fillChapterGuideNames({ ...scan, totalDurationNs: chapters[2].startNs - 1 }, empty, names).aligned);
+  const excluded = empty.map((row, i) => i !== 1 ? row : { ...row, exclusion: "manual" as const });
+  const filled = fillChapterGuideNames(scan, excluded, ["", "乙", "  丙  "]);
+  eq("空名称和排除行不会造成错位", filled.rows.map((row) => row.name), ["Chapter 1", "Chapter 2", "丙"]);
+  eq("只有真正填入的名称计数", filled.count, 1);
+  eq("盘表来源可见且不计为手改", [filled.rows[2].candidateSource, editedChapterRowCount(filled.rows)], ["disc_guide", 0]);
+  eq("只按生效行写入原时间", buildChapterApplyPayload(filled.rows),
+    [{ name: "Chapter 1", startNs: 0 }, { name: "丙", startNs: chapters[2].startNs }]);
+  const protectedRows = buildChapterOcrRows(scan, { ...ocr, candidates: makeCandidates(["OCR", "中", "再见"]) }, filled.rows);
+  eq("OCR 补空且保留已采用的盘表名", protectedRows.map((row) => row.name), ["OCR", "中", "丙"]);
+  check("盘表不覆盖 OCR 或之前的盘表", fillChapterGuideNames(scan, protectedRows, names).rows === protectedRows);
+  const manual = applyBatchPasteNames(empty, "手填").rows;
+  manual[1] = { ...manual[1], edited: true, name: "" };
+  eq("已填和手动清空均受保护", fillChapterGuideNames(scan, manual, names).rows.map((row) => row.name), ["手填", "", "丙"]);
+  eq("来源数据中的空行不移位", fillChapterGuideNames(scan, empty, [" ", "乙", ""]).rows.map((row) => row.name), ["Chapter 1", "乙", "Chapter 3"]);
+  eq("非法、过长、占位名不写入", fillChapterGuideNames(scan, empty, ["a\nb", "x".repeat(121), "Chapter 3"]).count, 0);
+  eq("带尾标时不能仅对齐可见行", fillChapterGuideNames(trailingScan, buildManualChapterRows(trailingScan), ["甲", "乙"]).aligned, false);
+  eq("软排除的尾标不会被盘表恢复", fillChapterGuideNames(trailingScan, buildManualChapterRows(trailingScan), names).rows[2].exclusion, "endMarker");
 }
 
 /* ─── 输出 ─────────────────────────────────────────────────────────────── */

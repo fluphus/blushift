@@ -206,6 +206,11 @@ macro_rules! build_app {
                 tauri_commands::headless_settings_set,
                 tauri_commands::headless_status,
                 tauri_commands::headless_run_now,
+                tauri_commands::headless_resolve_review,
+                tauri_commands::capture_history_list,
+                tauri_commands::capture_history_check,
+                tauri_commands::capture_history_forget,
+                tauri_commands::capture_history_write_nfos,
                 tauri_commands::headless_cancel,
                 // A0 档案盒：抓取终态落库（同 jobId 幂等、同盘归并 capture）+ 列表/详情/编辑/
                 // 封面/删除（删除只删记录不动产物）。存储为 JSON schema v1，损坏索引可重建。

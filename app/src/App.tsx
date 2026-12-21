@@ -1,3 +1,4 @@
+import appManifest from "../package.json" with { type: "json" };
 import { tr } from "./i18n/text.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
@@ -6,6 +7,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useLanguage } from "./i18n/useLanguage";
 import { useAppearance } from "./lib/appearance";
 import { useDriveHardware } from "./hooks/useDriveHardware";
+import { OpenCaptureContext } from "./components/ExistingCaptureHint";
+import { CaptureHistoryPanel } from "./components/CaptureHistoryPanel";
 import { AdvancedPanel } from "./components/AdvancedPanel";
 import { HeadlessSettingsCard } from "./components/HeadlessSettingsCard";
 import { BlushiftWordmark } from "./components/BlushiftWordmark";
@@ -49,6 +52,7 @@ interface SectionSpec {
 
 const SECTIONS: readonly SectionSpec[] = [
   { id: "automatic", get label() { return tr("自动备份"); }, get title() { return tr("自动备份"); }, icon: "M20 9a8.5 8.5 0 0 0-14-3L3 9m0-5v5h5m-4 6a8.5 8.5 0 0 0 14 3l3-3m-5 0h5v5M12 8v4l2 1" },
+  { id: "history", get label() { return tr("抓取记录"); }, get title() { return tr("抓取记录"); }, icon: "M3.5 10a8.5 8.5 0 1 1 2.1 7.8M3 5.5v5h5M12 7v5l3.2 2.1" },
   { id: "advanced", get label() { return tr("高级设置"); }, get title() { return tr("高级工具与设置"); }, icon: "M3 7h9m5 0h4M3 17h4m5 0h9M12 4.5h5v5h-5ZM7 14.5h5v5H7Z" },
   { id: "deps", get label() { return tr("运行环境"); }, get title() { return tr("运行环境"); }, icon: "m12 3 10 5-10 5L2 8Zm-10 9 10 5 10-5M2 16l10 5 10-5" },
 ];
@@ -154,6 +158,13 @@ function AppShell() {
     setVisited((prev) => (prev.has(id) ? prev : new Set(prev).add(id)));
   }, []);
 
+  const [historyJob, setHistoryJob] = useState<string | null>(null);
+  const openCapture = useCallback((jobId: string) => {
+    setHistoryJob(jobId);
+    navigate("history");
+  }, [navigate]);
+  const clearHistoryJob = useCallback(() => setHistoryJob(null), []);
+
   const focusOpticalDrive = useCallback(
     (drive: string | null, mediaMode?: OpticalMediaMode, media?: DiscInfoDto) => {
       focusSeqRef.current += 1;
@@ -192,7 +203,7 @@ function AppShell() {
 
   useEffect(() => {
     if (!IS_TAURI_RUNTIME) {
-      setInfo({ name: "Blushift", version: "0.1.0", platform: "preview" });
+      setInfo({ name: "Blushift", version: appManifest.version, platform: "preview" });
       setInfoState("ready");
       return;
     }
@@ -476,25 +487,35 @@ function AppShell() {
         <main className="main bs-main">
           {visited.has("media") && (
             <div className="page-slot" hidden={active !== "media"}>
-              <OpticalHub
-                hardware={hardware}
-                active={active === "media"}
-                onOpen={() => navigate("media")}
-                onGoToHardware={() => navigate("disc")}
-                navSlot={mediaNav}
-                toolbarSlot={mediaToolbar}
-                probe={probe}
-                probeBusy={probeBusy}
-                onRefreshProbe={refreshProbe}
-                onGoToDeps={() => navigate("deps")}
-                focusRequest={hubFocus}
-                onPlayStationActivity={setPsActivity}
-              />
+              <OpenCaptureContext.Provider value={openCapture}>
+                <OpticalHub
+                  hardware={hardware}
+                  active={active === "media"}
+                  onOpen={() => navigate("media")}
+                  onGoToHardware={() => navigate("disc")}
+                  navSlot={mediaNav}
+                  toolbarSlot={mediaToolbar}
+                  probe={probe}
+                  probeBusy={probeBusy}
+                  onRefreshProbe={refreshProbe}
+                  onGoToDeps={() => navigate("deps")}
+                  focusRequest={hubFocus}
+                  onPlayStationActivity={setPsActivity}
+                />
+              </OpenCaptureContext.Provider>
+            </div>
+          )}
+          {visited.has("history") && (
+            <div className="page-slot" hidden={active !== "history"}>
+              <CaptureHistoryPanel active={active === "history"} onMedia={() => focusOpticalDrive(null)}
+                requestedJobId={historyJob} onRequestHandled={clearHistoryJob} />
             </div>
           )}
           {visited.has("automatic") && (
             <div className="page-slot" hidden={active !== "automatic"}>
-              <HeadlessSettingsCard />
+              <OpenCaptureContext.Provider value={openCapture}>
+                <HeadlessSettingsCard />
+              </OpenCaptureContext.Provider>
             </div>
           )}
           {visited.has("disc") && (

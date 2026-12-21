@@ -1,15 +1,12 @@
 import { labels, tr } from "../i18n/text.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useDiscEventsContext } from "./DiscEventsProvider";
-import { formatDriveBadge } from "../lib/format";
+import { hasHeadlessWork, mergeHeadlessForm, triggerBlocked, triggerNotice } from "../lib/driveAutomation";
+import { formatDriveBadge, normalizeDriveId } from "../lib/format";
 import { useHostCapabilities } from "../lib/hostCapabilities";
 import {
   dialogPickFolder,
   headlessCancel,
   headlessRunNow,
-  headlessSettingsGet,
-  headlessSettingsSet,
-  headlessStatus,
   toErrorMessage,
 } from "../lib/ipc";
 import type {
@@ -26,6 +23,8 @@ import {
   isExternalPlayablePath,
 } from "./ExternalPlayActions";
 import { useToast } from "./Toast";
+import { HeadlessReviews } from "./HeadlessReviews";
+import { automation, useDriveAutomation } from "./useDriveAutomation";
 
 /** 与后端 `headless_daemon/config.rs` 的默认值/钳制范围保持一致（后端仍做最终校验）。 */
 const DEFAULT_START_DELAY_SECONDS = 8;
@@ -57,6 +56,7 @@ interface MkvScopeOption {
 const MKV_SCOPE_OPTIONS: readonly MkvScopeOption[] = [
   { value: "all", get label() { return tr("全部标题"); } },
   { value: "main", get label() { return tr("仅主正片"); } },
+  { value: "smart", get label() { return tr("智能选片"); } },
 ];
 
 interface CdAudioModeOption {
@@ -199,6 +199,7 @@ function parseBoundedInt(
 
 const PHASE_LABELS: Record<string, string> = labels({
   idle: "空闲",
+  review: "待确认",
   waiting: "等待开始",
   queued: "排队中",
   starting: "启动中",
@@ -226,6 +227,7 @@ function phaseBadgeClass(phase: string): string {
     case "queued":
       return "badge neutral";
     case "cancelling":
+    case "review":
     case "cancelled":
     case "skipped":
     case "ejected":
@@ -246,6 +248,8 @@ function outcomeLabel(outcome: string): string {
       return tr("失败");
     case "cancelled":
       return tr("已取消");
+    case "skipped":
+      return tr("已跳过");
     default:
       return outcome;
   }
@@ -270,7 +274,7 @@ function shortTime(at: string): string {
   return match === null ? at : `${match[1]} ${match[2]}Z`;
 }
 
-type BusyKind = "load" | "save" | "pick" | "run" | "cancel" | "status" | null;
+type BusyKind = "pick" | "status" | null;
 
 /**
  * Unified Headless V2：自动备份页。
@@ -283,14 +287,14 @@ type BusyKind = "load" | "save" | "pick" | "run" | "cancel" | "status" | null;
  */
 export function HeadlessSettingsCard() {
   const toast = useToast();
-  const { features, isWebUi } = useHostCapabilities();
-  const discEvents = useDiscEventsContext();
+  const { features, isWebUi, can } = useHostCapabilities();
+  const state = useDriveAutomation("settings");
+  const { status, canEdit } = state;
   const mountedRef = useRef(true);
-  const [status, setStatus] = useState<HeadlessStatusDto | null>(null);
-  const [form, setForm] = useState<FormState>(EMPTY_FORM);
-  const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [draft, setDraft] = useState<{ base: HeadlessSettings; values: FormState } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<BusyKind>(null);
+  const [dismissedError, setDismissedError] = useState<string | null>(null);
+  const [localBusy, setBusy] = useState<BusyKind>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -299,70 +303,46 @@ export function HeadlessSettingsCard() {
     };
   }, []);
 
-  const applyLoaded = useCallback((next: HeadlessStatusDto) => {
-    setStatus(next);
-    setForm(formFromSettings(next.settings));
-    setSettingsLoaded(true);
-  }, []);
-
-  const applyStatus = useCallback((next: HeadlessStatusDto) => {
-    // 轮询只更新运行状态，不覆盖用户正在编辑但尚未保存的表单。
-    setStatus(next);
-  }, []);
-
-  const refreshStatus = useCallback(async () => {
-    const next = await headlessStatus();
-    if (mountedRef.current) applyStatus(next);
-    return next;
-  }, [applyStatus]);
-
-  const load = useCallback(async () => {
-    setBusy("load");
-    setError(null);
-    try {
-      const next = await headlessSettingsGet();
-      if (!mountedRef.current) return;
-      applyLoaded(next);
-    } catch (loadError) {
-      if (!mountedRef.current) return;
-      setError(toErrorMessage(loadError));
-    } finally {
-      if (mountedRef.current) setBusy(null);
-    }
-  }, [applyLoaded]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
+  const savedSettings = status?.settings;
+  const settingsLoaded = !!savedSettings;
+  // 只有用户编辑后才保留草稿和原始值。进度、选片、其他光驱的即时保存都不能覆盖它。
+  const form = draft?.values ?? (savedSettings ? formFromSettings(savedSettings) : EMPTY_FORM);
+  const modified = draft !== null;
   const update = useCallback((patch: Partial<FormState>) => {
-    setForm((current) => ({ ...current, ...patch }));
-  }, []);
+    if (!savedSettings) return;
+    setDraft((current) => {
+      const base = current?.base ?? savedSettings;
+      const original = formFromSettings(base);
+      const values = { ...(current?.values ?? original), ...patch };
+      return JSON.stringify(values) === JSON.stringify(original) ? null : { base, values };
+    });
+  }, [savedSettings]);
 
-  const toggleDiscKind = useCallback((token: string) => {
-    setForm((current) => ({
-      ...current,
-      allowedDiscKinds: current.allowedDiscKinds.includes(token)
-        ? current.allowedDiscKinds.filter((value) => value !== token)
-        : [...current.allowedDiscKinds, token],
-    }));
-  }, []);
+  function toggleDiscKind(token: string) {
+    update({
+      allowedDiscKinds: form.allowedDiscKinds.includes(token)
+        ? form.allowedDiscKinds.filter((value) => value !== token)
+        : [...form.allowedDiscKinds, token],
+    });
+  }
 
+  const busy = localBusy ?? state.action ?? (!status && state.reading ? "load" : null);
   const busyAny = busy !== null;
+  const canCancel = can("headless_cancel");
   const activeRuns = status?.activeRuns ?? [];
   const queuedDrives = status?.queuedDrives ?? [];
   const pendingDrives = status?.pendingDrives ?? [];
-  const hasAnyInFlight = status !== null && (status.active || activeRuns.length > 0 ||
-    queuedDrives.length > 0 || pendingDrives.length > 0 || status.pendingDelaySeconds !== null);
-  const savedSettings = status?.settings;
-  const modified = !!savedSettings && settingsLoaded &&
-    JSON.stringify(form) !== JSON.stringify(formFromSettings(savedSettings));
+  const hasAnyInFlight = hasHeadlessWork(status);
+  const policies = Object.values(savedSettings?.drivePolicies ?? {});
   const lastDrive = status?.lastInsert?.drive;
-  const canRunNow = settingsLoaded && !!lastDrive && !!savedSettings?.outputDir && !modified &&
+  const awaitingReview = status?.reviews?.some((review) => normalizeDriveId(review.drive) === normalizeDriveId(lastDrive));
+  const canRunNow = settingsLoaded && can("headless_run_now") && !!lastDrive && !!savedSettings.outputDir &&
+    !modified && !awaitingReview && !state.readError &&
     !activeRuns.some(({ drive }) => drive === lastDrive) &&
     !queuedDrives.some(({ drive }) => drive === lastDrive);
 
   const persistForm = useCallback(async (): Promise<HeadlessStatusDto | null> => {
+    if (!draft || !canEdit || automation.getSnapshot().action) return null;
     const concurrent = parseBoundedInt(
       String(form.maxConcurrent),
       tr("并发光驱数"),
@@ -434,7 +414,7 @@ export function HeadlessSettingsCard() {
     const orderedKinds = DISC_KIND_OPTIONS.filter((option) =>
       form.allowedDiscKinds.includes(option.token),
     ).map((option) => option.token);
-    const saved = await headlessSettingsSet({
+    const edited: HeadlessSettings = {
       enabled: form.enabled,
       outputDir: form.outputDir.trim(),
       maxConcurrent: concurrent.value,
@@ -459,26 +439,25 @@ export function HeadlessSettingsCard() {
       webhookUrl,
       closeToTray: form.closeToTray,
       startOnLogin: form.startOnLogin,
-    });
-    if (mountedRef.current) applyLoaded(saved);
+    };
+    const saved = await automation.save("save", (now) => mergeHeadlessForm(now.settings, draft.base, edited));
+    if (mountedRef.current) setDraft(null);
     return saved;
-  }, [form, applyLoaded]);
+  }, [form, draft, canEdit]);
 
   const save = useCallback(async () => {
-    setBusy("save");
     setError(null);
     try {
       const saved = await persistForm();
       if (saved === null || !mountedRef.current) return;
-      if (saved.lastError) {
-        setError(saved.lastError);
-        return;
-      }
+      // lastError 属于最近一次任务，独立显示；不能把历史运行错误当作本次保存失败。
       const changes = [];
       if (savedSettings?.startOnLogin !== saved.settings.startOnLogin) {
         changes.push(saved.settings.startOnLogin ? tr("登录系统时将自动启动 Blushift。") : tr("已关闭登录自启。"));
       }
-      if (savedSettings?.enabled !== saved.settings.enabled) {
+      if (triggerBlocked(saved)) {
+        changes.push(tr("仅保存偏好，插盘后仍需手动操作。"));
+      } else if (savedSettings?.enabled !== saved.settings.enabled) {
         changes.push(saved.settings.enabled ? tr("已开启插盘自动备份。") : tr("已关闭插盘自动备份。"));
       }
       toast.push({
@@ -491,8 +470,6 @@ export function HeadlessSettingsCard() {
     } catch (saveError) {
       if (!mountedRef.current) return;
       setError(toErrorMessage(saveError));
-    } finally {
-      if (mountedRef.current) setBusy(null);
     }
   }, [persistForm, savedSettings, toast]);
 
@@ -516,13 +493,11 @@ export function HeadlessSettingsCard() {
   }, [form.outputDir, update]);
 
   const runNow = useCallback(async () => {
-    if (!canRunNow || !lastDrive) return;
-    setBusy("run");
+    if (!canRunNow || !lastDrive || automation.getSnapshot().action) return;
     setError(null);
     try {
-      const next = await headlessRunNow(lastDrive);
+      const next = await automation.execute("run", () => headlessRunNow(lastDrive));
       if (!mountedRef.current) return;
-      applyStatus(next);
       toast.push({
         source: "user",
         kind: "success",
@@ -533,102 +508,44 @@ export function HeadlessSettingsCard() {
     } catch (runError) {
       if (!mountedRef.current) return;
       setError(toErrorMessage(runError));
-    } finally {
-      if (mountedRef.current) setBusy(null);
     }
-  }, [applyStatus, canRunNow, lastDrive, toast]);
+  }, [canRunNow, lastDrive, toast]);
 
-  const cancel = useCallback(async () => {
-    setBusy("cancel");
+  const cancel = useCallback(async (drive: string | null = null) => {
+    if (!canCancel || automation.getSnapshot().action) return;
     setError(null);
     try {
-      const next = await headlessCancel(null);
+      await automation.execute("cancel", () => headlessCancel(drive));
       if (!mountedRef.current) return;
-      applyStatus(next);
       toast.push({
         source: "user",
         kind: "info",
-        title: tr("已取消全部自动备份任务"),
+        title: drive ? tr("已取消 {0} 的自动备份任务", formatDriveBadge(drive)) : tr("已取消全部自动备份任务"),
         message: tr("等待/排队任务立即取消；运行中任务在收尾后停止。"),
       });
     } catch (cancelError) {
-      if (!mountedRef.current) return;
-      setError(toErrorMessage(cancelError));
-    } finally {
-      if (mountedRef.current) setBusy(null);
+      if (mountedRef.current) setError(toErrorMessage(cancelError));
     }
-  }, [applyStatus, toast]);
+  }, [canCancel, toast]);
 
-  const cancelDrive = useCallback(
-    async (drive: string) => {
-      setBusy("cancel");
-      setError(null);
-      try {
-        const next = await headlessCancel(drive);
-        if (!mountedRef.current) return;
-        applyStatus(next);
-        toast.push({
-          source: "user",
-          kind: "info",
-          title: tr("已取消 {0} 的自动备份任务", formatDriveBadge(drive)),
-          message: tr("等待/排队任务立即取消；运行中任务在收尾后停止。"),
-        });
-      } catch (cancelError) {
-        if (!mountedRef.current) return;
-        setError(toErrorMessage(cancelError));
-      } finally {
-        if (mountedRef.current) setBusy(null);
-      }
-    },
-    [applyStatus, toast],
-  );
-
-  const refresh = useCallback(async () => {
-    if (!settingsLoaded) {
-      await load();
-      return;
-    }
+  async function refresh(discardDraft = false) {
+    if (!state.allowed || busyAny) return;
     setBusy("status");
     setError(null);
     try {
-      await refreshStatus();
-    } catch (statusError) {
-      if (!mountedRef.current) return;
-      setError(toErrorMessage(statusError));
+      await automation.refresh(!settingsLoaded || discardDraft);
+      if (discardDraft && !automation.getSnapshot().readError && mountedRef.current) setDraft(null);
     } finally {
       if (mountedRef.current) setBusy(null);
     }
-  }, [load, refreshStatus, settingsLoaded]);
-
-  // 插/弹盘事件后刷新一次（等待/运行期间的进度用下方定时轮询）。
-  const discEventSeq = discEvents.latest?.seq ?? -1;
-  useEffect(() => {
-    if (discEventSeq < 0) return;
-    void refreshStatus().catch(() => undefined);
-  }, [discEventSeq, refreshStatus]);
-
-  // 仅在有活动/排队/倒计时任务时轮询（空闲时不产生周期 IPC）。
-  useEffect(() => {
-    if (!hasAnyInFlight) return;
-    let disposed = false;
-    const timer = window.setInterval(() => {
-      void headlessStatus()
-        .then((next) => {
-          if (!disposed && mountedRef.current) applyStatus(next);
-        })
-        .catch(() => undefined);
-    }, 2500);
-    return () => {
-      disposed = true;
-      window.clearInterval(timer);
-    };
-  }, [hasAnyInFlight, applyStatus]);
+  }
 
   const lastResult = status?.lastResult ?? null;
   const lastInsert = status?.lastInsert ?? null;
   const events = status?.events ?? [];
   const toggleChanged = settingsLoaded && form.enabled !== savedSettings?.enabled;
-  const saveLabel = !toggleChanged ? tr("保存设置") : form.enabled ? tr("保存并启用") : tr("保存并关闭");
+  const blocked = triggerBlocked(status);
+  const saveLabel = !toggleChanged || blocked ? tr("保存设置") : form.enabled ? tr("保存并启用") : tr("保存并关闭");
 
   return (
     <section className="panel headless-card" aria-label={tr("自动备份设置")}>
@@ -636,41 +553,44 @@ export function HeadlessSettingsCard() {
         <div>
           <h2>{tr("插盘后自动备份")}</h2>
           <p>{tr("适用于所有光驱。只处理下方勾选的影碟和音乐 CD。")}</p>
+          <p>{tr("可在各光驱页单独选择插盘后的操作。")}</p>
         </div>
         <span className="auto-status" role="status">
           {!savedSettings ? busy === "load" ? tr("读取中…") : tr("未读取设置")
+            : blocked ? tr("手动模式")
             : savedSettings.enabled ? tr("已启用") : tr("未启用")}
         </span>
         <button
           type="button"
           className="btn small ghost"
           onClick={() => void refresh()}
-          disabled={busyAny}
+          disabled={busyAny || !state.allowed || state.reading}
           title={tr("刷新当前状态")}
         >
           {busy === "status" ? tr("刷新中…") : tr("刷新状态")}
         </button>
       </div>
 
+      {blocked && <div className="hint-line" role="status">{triggerNotice(status)}</div>}
       {status !== null && status.warning !== null && (
         <div className="hint-line" role="status">
           {tr("设置警告 · {0}", status.warning)}
         </div>
       )}
 
-      {status !== null && status.lastError !== null && (
+      {status?.lastError && status.lastError !== dismissedError && (
         <ErrorNote
           title={tr("自动备份最近错误")}
           message={status.lastError}
           hint={tr("可在对应的光驱页查看任务详情。")}
-          onDismiss={() => {
-            setStatus((current) =>
-              current === null ? current : { ...current, lastError: null },
-            );
-          }}
+          onDismiss={() => setDismissedError(status.lastError)}
         />
       )}
 
+      {!!state.readError && (
+        <ErrorNote title={tr("读取自动备份状态失败")} message={toErrorMessage(state.readError)} />
+      )}
+      {state.allowed && !canEdit && <div className="hint-line">{tr("此端只能查看自动备份设置。")}</div>}
       {error !== null && (
         <ErrorNote
           title={tr("自动备份操作失败")}
@@ -679,12 +599,14 @@ export function HeadlessSettingsCard() {
           onDismiss={() => setError(null)}
         />
       )}
+      <HeadlessReviews state={state} disabled={busyAny} />
       {status && hasAnyInFlight && (
         <div className="headless-status" aria-label={tr("自动备份状态")}>
           <div className="headless-status-row">
             <span className={phaseBadgeClass(status.phase)}>{phaseLabel(status.phase)}</span>
             <span className="headless-status-message">{status.message}</span>
-            <button type="button" className="btn small ghost" disabled={busyAny}
+            {!!status.reviews?.length && canCancel && <span className="muted">{tr("取消全部也会忽略待确认的选片。")}</span>}
+            <button type="button" className="btn small ghost" disabled={busyAny || !canCancel}
               onClick={() => void cancel()} title={tr("取消所有等待中、排队中和运行中的任务")}>
               {busy === "cancel" ? tr("取消中…") : tr("取消全部")}
             </button>
@@ -709,8 +631,8 @@ export function HeadlessSettingsCard() {
                   <button
                     type="button"
                     className="btn small ghost"
-                    onClick={() => void cancelDrive(run.drive)}
-                    disabled={busyAny}
+                    onClick={() => void cancel(run.drive)}
+                    disabled={busyAny || !canCancel}
                   >
                     {tr("取消")}
                   </button>
@@ -744,8 +666,8 @@ export function HeadlessSettingsCard() {
                   <button
                     type="button"
                     className="btn small ghost"
-                    onClick={() => void cancelDrive(item.drive)}
-                    disabled={busyAny}
+                    onClick={() => void cancel(item.drive)}
+                    disabled={busyAny || !canCancel}
                   >
                     {tr("移出")}
                   </button>
@@ -769,8 +691,8 @@ export function HeadlessSettingsCard() {
                   <button
                     type="button"
                     className="btn small ghost"
-                    onClick={() => void cancelDrive(item.drive)}
-                    disabled={busyAny}
+                    onClick={() => void cancel(item.drive)}
+                    disabled={busyAny || !canCancel}
                   >
                     {tr("取消")}
                   </button>
@@ -781,7 +703,7 @@ export function HeadlessSettingsCard() {
         </div>
       )}
 
-      <fieldset className="auto-settings" disabled={busyAny || !settingsLoaded}>
+      <fieldset className="auto-settings" disabled={busyAny || !settingsLoaded || !canEdit}>
         <div className="auto-row">
           <label className="headless-check" htmlFor="headless-enabled">
             <input
@@ -794,8 +716,10 @@ export function HeadlessSettingsCard() {
             <span>{tr("启用自动备份")}</span>
           </label>
           <span className="muted">
-            {form.startDelayText === "0" ? tr("插盘后立即开始") : tr("插盘 {0} 秒后开始", form.startDelayText)}
-            {form.processExistingOnLaunch && tr("，也处理启动时已放入的光盘")}
+            {blocked ? tr("仅保存偏好，插盘后仍需手动操作。") : <>
+              {form.startDelayText === "0" ? tr("插盘后立即开始") : tr("插盘 {0} 秒后开始", form.startDelayText)}
+              {form.processExistingOnLaunch && tr("，也处理启动时已放入的光盘")}
+            </>}
           </span>
         </div>
         <div className="auto-row">
@@ -879,6 +803,9 @@ export function HeadlessSettingsCard() {
                 />
                 <span>{tr("完成后弹出光盘")}</span>
               </label>
+              {form.mode === "mkv" && form.mkvScope === "smart" && (
+                <span className="muted">{tr("自动选择正片或分集，无法确定时等你选片。")}</span>
+              )}
             </>
           ) : <span className="muted">{tr("可备份整盘或保存视频")}</span>}
         </div>
@@ -1058,7 +985,7 @@ export function HeadlessSettingsCard() {
                   }
                 />
               </label>
-              {form.mode === "mkv" && (
+              {(form.mode === "mkv" || policies.includes("smart")) && (
                 <label className="cd-field" htmlFor="headless-minlength">
                   <span className="cd-field-label">{tr("最短视频时长（秒）")}</span>
                   <input
@@ -1073,6 +1000,13 @@ export function HeadlessSettingsCard() {
                       update({ minLengthText: event.target.value })
                     }
                   />
+                </label>
+              )}
+              {form.mode !== "backup" && policies.includes("backup") && (
+                <label className="headless-check" htmlFor="headless-decrypt">
+                  <input id="headless-decrypt" type="checkbox" checked={form.decrypt}
+                    onChange={(event) => update({ decrypt: event.target.checked })} />
+                  <span>{tr("解密备份")}</span>
                 </label>
               )}
               <label
@@ -1147,10 +1081,20 @@ export function HeadlessSettingsCard() {
           </label>
         </details>
         <div className="mkv-inline-row headless-actions">
-          <button type="button" className="btn primary" onClick={() => void save()} disabled={!modified}>
+          <button type="button" className="btn primary" onClick={() => void save()}
+            disabled={!modified || state.resolving.size > 0}
+            title={state.resolving.size > 0 ? tr("正在处理上一次操作，请稍候。") : undefined}>
             {busy === "save" ? tr("保存中…") : saveLabel}
           </button>
+          {modified && (
+            <button type="button" className="btn ghost" onClick={() => void refresh(true)}>
+              {tr("重新载入设置")}
+            </button>
+          )}
           {modified && <span className="muted">{tr("更改将在保存后生效{0}", pendingDrives.length ? tr("，并取消等待中的任务") : "")}</span>}
+          {modified && (!!status?.reviews?.length || queuedDrives.length > 0) && (
+            <span className="muted">{tr("保存全局设置可能取消排队或待确认的任务，请先处理。")}</span>
+          )}
         </div>
       </fieldset>
 
@@ -1162,7 +1106,7 @@ export function HeadlessSettingsCard() {
               <span>{formatDriveBadge(lastInsert.drive)} {lastInsert.discKindLabel} {lastInsert.label}</span>
               <span className="muted">{shortTime(lastInsert.at)}</span>
               <button type="button" className="btn small" onClick={() => void runNow()} disabled={busyAny || !canRunNow}
-                title={modified ? tr("请先保存设置") : !savedSettings?.outputDir ? tr("请先设置保存位置") : tr("按已保存的设置备份这张光盘")}>
+                title={awaitingReview ? tr("请先确认或忽略本次选片。") : modified ? tr("请先保存设置") : !savedSettings?.outputDir ? tr("请先设置保存位置") : tr("按已保存的设置备份这张光盘")}>
                 {busy === "run" ? tr("提交中…") : tr("立即备份 {0}", formatDriveBadge(lastInsert.drive))}
               </button>
             </div>

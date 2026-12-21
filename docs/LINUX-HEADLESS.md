@@ -2,6 +2,10 @@
 
 The [standalone binary](LINUX-BUILD.md) serves the same React interface used on the desktop. It embeds the frontend at build time. The server does not need GTK, WebKit, a graphical login or a desktop credential service. External tools and access to the optical drive are still required for disc jobs.
 
+The server sends precompressed JavaScript and CSS when the browser accepts gzip. It also supports clients that need the original files. The HTML shell, API responses and media streams use their normal representations.
+
+For a Linux x64 NAS, the [Docker guide](DOCKER.md) covers an isolated Compose setup, persistent volumes and optional drive access.
+
 ## First sign-in
 
 Start the service under the account that owns the output directory and has access to the drive. This example starts the interface without automatic ripping.
@@ -10,7 +14,7 @@ Start the service under the account that owns the output directory and has acces
 blushift-linux-headless serve --bind local --port 17890 --no-daemon
 ```
 
-1. Wait for the startup message. It reports the listening address, the actual port and the location of `webui-settings.json`. With `--json`, startup messages go to stderr. The final JSON report includes `webui.url` and `webui.port`.
+1. Wait for the startup message. It reports the listening address, the actual port and the location of `webui-settings.json`. With `--json`, startup messages go to stderr. The final JSON report includes `webui.url`, `webui.port` and `webui.tokenPath`. The compatibility field `webui.tokenHint` is null. No part of the token appears in startup messages.
 2. On the server, open `http://127.0.0.1:17890/`. To connect from another computer, run the following command on that computer and then open the same address there. Replace `user@nas` with the SSH login for your server.
 3. Sign in with the `token` field from the indicated file. Keep the file private. The token grants access to the service.
 
@@ -41,7 +45,7 @@ Authenticated local connections, SSH forwarding and same-host HTTPS proxies supp
 
 ## Automatic jobs
 
-`serve` and `daemon` normally start the web listener. Use `serve --no-daemon` for the WebUI alone or `daemon --no-webui` for background jobs alone. The automation settings determine whether inserted discs are processed.
+`serve` and `daemon` normally start the web listener. Use `serve --no-daemon` for the WebUI alone or `daemon --no-webui` for background jobs alone. The automation settings determine whether inserted discs are processed. **Manual mode** means the current process cannot start jobs on insertion. You can still prepare settings for a later launch. The page distinguishes a disabled trigger from an unavailable drive watcher.
 
 Validate the configuration before enabling automatic ripping. Substitute a path on the server.
 
@@ -51,6 +55,12 @@ blushift-linux-headless daemon --config /srv/blushift/config.json --once --dry-r
 ```
 
 The second command checks available drives without writing output, ejecting discs or starting the WebUI. Removing `--dry-run` allows eligible jobs to start. Check output paths, free space and tray actions first. Review each result in `results` when more than one drive is present.
+
+### Drives, review and recovery
+
+Enable automatic jobs and the desired disc types first. A drive can follow the global settings, identify a disc only, back up the entire video disc, save MKV titles using smart selection, or ask you every time. Keep the server running with the WebUI if you want to answer a pending request. A waiting drive releases its worker slot and keeps the disc in the tray. Confirmation queues a fresh check and does not start writing until the device and title layout have been verified.
+
+In a one-shot run, a disc that needs a decision produces a `skipped` result with `HEADLESS_REVIEW_REQUIRED`. No interactive request survives the process. For existing outputs, use **Rip history** or `blushift-linux-headless history --json`. Persist the data directory and keep media mounted at the same paths after a restart. See [disc matching and recovery](DISC-GUIDE.md) for limits and examples.
 
 ## Troubleshooting
 

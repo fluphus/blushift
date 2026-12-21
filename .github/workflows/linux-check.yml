@@ -10,6 +10,15 @@ on:
       - "crates/**"
       - "linux-headless/**"
       - "app/src/**"
+      - "app/tests/**"
+      - "Dockerfile"
+      - ".dockerignore"
+      - "compose.yaml"
+      - "docker/**"
+      - "tools/disc-catalog/**"
+      - "docs/DOCKER.md"
+      - "docs/DISC-GUIDE.md"
+      - "NOTICE"
       - "app/package.json"
       - "app/package-lock.json"
       - "app/src-tauri/Cargo.toml"
@@ -27,6 +36,15 @@ on:
       - "crates/**"
       - "linux-headless/**"
       - "app/src/**"
+      - "app/tests/**"
+      - "Dockerfile"
+      - ".dockerignore"
+      - "compose.yaml"
+      - "docker/**"
+      - "tools/disc-catalog/**"
+      - "docs/DOCKER.md"
+      - "docs/DISC-GUIDE.md"
+      - "NOTICE"
       - "app/package.json"
       - "app/package-lock.json"
       - "app/src-tauri/Cargo.toml"
@@ -109,6 +127,12 @@ jobs:
           bash -n scripts/check-linux.sh
           bash scripts/check-linux.sh --help >/dev/null
 
+      - name: Check offline disc catalog and NAS configuration
+        run: |
+          python3 -B -m unittest discover -s tools/disc-catalog -v
+          docker compose config --quiet
+          BLUSHIFT_DRIVE=/dev/sr0 BLUSHIFT_DRIVE_GID=24 docker compose -f compose.yaml -f docker/compose.drive.yaml config --quiet
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -119,7 +143,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libwebkit2gtk-4.1-dev \
-            build-essential \
+            build-essential mkvtoolnix flac \
             curl wget file \
             libxdo-dev \
             libssl-dev \
@@ -137,10 +161,18 @@ jobs:
         run: |
           npm ci
           npm run build
+          node --test --test-concurrency=1 tests/*.test.mjs
 
       - name: Unified core + engine + headless + CLI gate
         id: platform_gate
         run: bash scripts/check-linux.sh platform
+
+      - name: Round-trip multilingual MKVs through the CLI and WebUI
+        env:
+          BLUSHIFT_REQUIRE_DIST: "1"
+        run: |
+          cargo build --locked --manifest-path linux-headless/Cargo.toml
+          python3 -B linux-headless/tests/check_media_workflow.py linux-headless/target/debug/blushift-linux-headless
 
       - name: Linux app crate check + lib tests + frontend units
         id: full_gate

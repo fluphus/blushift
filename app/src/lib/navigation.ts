@@ -12,7 +12,7 @@
 /**
  * 当前左侧导航页 id；同时也是 keep-alive `page-slot` 的键（首次访问后常驻挂载，切页不卸载）。
  */
-export type ActiveTabId = "media" | "automatic" | "disc" | "advanced" | "deps";
+export type ActiveTabId = "media" | "automatic" | "history" | "disc" | "advanced" | "deps";
 
 /**
  * 旧版页面 / 全局任务目标 section → 当前导航页 id 的**唯一**映射表。
@@ -23,6 +23,7 @@ export const TAB_ALIASES: Readonly<Record<string, ActiveTabId>> = {
   // 现役导航页（identity 映射）
   media: "media",
   automatic: "automatic",
+  history: "history",
   disc: "disc",
   advanced: "advanced",
   deps: "deps",

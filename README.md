@@ -22,6 +22,16 @@ Open **Components** to check installed tools. Blushift can install MKVToolNix wh
 
 The interface follows the system or browser language. Change it under **Settings → Language**. English is the fallback.
 
+## Choose titles and finish later
+
+Blushift compares the title list with an [offline snapshot of TheDiscDB](docs/DISC-GUIDE.md). On a matching edition, the list can show episode numbers and distinguish individual episodes from a continuous cut. Check the selection before saving. Disc matching keeps the disc details on your machine.
+
+After ejecting the disc, open **Rip history** to work on the saved MKV. For a concert, start with the embedded chapter names and fill gaps from the disc listing or OCR. For a continuous episode cut, check the suggested boundaries against the actual chapters. You decide when to write names or split the file. Each split has its own history entry. Match regular episodes and specials separately and add NFO files on desktop or in the WebUI.
+
+For multiple drives, enable **Auto Backup** and choose an action on each drive. One can wait for your selection while another keeps saving. Smart MKV Backup asks you to review uncertain choices and recognized duplicates.
+
+**Linux x64 NAS** · Run `docker compose up -d --build` from the repository root. The [Docker guide](docs/DOCKER.md) covers signing in, mounting output folders and passing through a drive. The default WebUI listens on the host at `127.0.0.1:17890`. No drives are passed through by default. Install MakeMKV separately for video extraction.
+
 ## Build from source
 
 Use current stable Rust, Node.js 22.18 or later in the 22.x line, and npm. The desktop app also needs the [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/) for your platform. Run each example from the repository root.

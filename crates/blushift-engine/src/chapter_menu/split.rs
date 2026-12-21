@@ -29,7 +29,7 @@
 //! - **隔离 staging**：mkvmerge 只写 `<输出目录>\.blushift-split-<pid>-<seq>\part.mkv`，
 //!   RAII 守卫在成功/失败/取消/超时后都会删除 staging（含未 rename 的中间文件）；
 //! - **有界执行**：1 小时超时强杀、stdout/stderr 有界捕获、进度事件按百分比变化节流；
-//!   `mkvmerge` 退出码 `0`=成功、`1`=成功但有警告、其它=`[MKVMERGE_FAILED]`（不伪造成功）；
+//!   `mkvmerge` 退出码 `0`=成功、`1`=成功但有警告，明确拒绝拆分的轨道单独报错；
 //! - 取消：命令层单任务槽位 + [`CancelToken`]；取消时 kill + wait 并清理 staging，
 //!   返回 `[MKV_SPLIT_CANCELLED]`。
 
@@ -1077,7 +1077,7 @@ fn execute_split(
     );
     let mut command = Command::new(&tool.path);
     // 统一复用 core 的平台化语言配置：Windows 传 `--ui-language en`；Linux/Unix 用
-    // `LC_ALL=C`/`LANG=C`，避免 Ubuntu MKVToolNix 97+ 因无 'en' 翻译文件而退出码 2。
+    // C.UTF-8，保留非 ASCII 路径且不依赖单独的英文翻译文件。
     blushift_core::chapter::split::configure_mkvmerge_locale(&mut command);
     command
         .arg("-o")
@@ -1120,12 +1120,10 @@ fn execute_split(
             }
         }
         other => {
-            return Err(coded(
-                codes::MKVMERGE_FAILED,
-                format!(
-                    "mkvmerge 分割失败（退出码 {other:?}）：{}",
-                    combined_excerpt(&run.stdout, &run.stderr)
-                ),
+            return Err(core_split::mkvmerge_split_failure(
+                other,
+                &run.stdout,
+                &run.stderr,
             ));
         }
     }

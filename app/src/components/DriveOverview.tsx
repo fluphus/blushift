@@ -9,6 +9,7 @@ import { useHostCapabilities } from "../lib/hostCapabilities";
 import { driveStandardInfo, toErrorMessage } from "../lib/ipc";
 import { describeMakemkvCliError } from "../lib/makemkv-cli";
 import type { DiscInfoDto, DriveStandardInfoDto, DriveSummary } from "../lib/types";
+import { DriveAutomation } from "./DriveAutomation";
 import { DriveHardwareBar } from "./DriveHardwareBar";
 import { DriveSelfTestResult, DriveSelfTestSummary, PioneerSettings } from "./DriveWorkspacePanel";
 import { useGlobalTaskMonitor } from "./GlobalTaskMonitor";
@@ -132,6 +133,8 @@ export function DriveOverview({ drive, disc, hardware, busy, refreshing, onRefre
       {!expanded && !tuning && capabilities.length > 0 && (
         <div className="drive-overview-summary">{capabilities.join(" · ")}</div>
       )}
+      <DriveAutomation key={drive.policyKey ?? drive.drive} drive={drive}
+        blocked={busy || probing || reading || !!test?.running} refreshing={refreshing} />
       <DisclosureBody id="drive-hardware" open={expanded}>
         {report?.error && <p className="bs-diag-note" role="status">
           {describeMakemkvCliError(report.error) || report.error}

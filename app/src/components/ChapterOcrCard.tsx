@@ -14,28 +14,32 @@ import {
   DEFAULT_CHAPTER_OCR_LANGUAGE,
   applyBatchPasteNames,
   buildChapterApplyPayload,
+  buildChapterOcrRows,
   buildManualChapterRows,
   chapterErrorCode,
+  chapterGuideForTarget,
   chapterOcrEngineResultDetail,
   chapterOcrSuggestionLabel,
   chapterOcrTargetTitles,
   chapterTitleMplsLabel,
   chapterTitleOptionLabel,
   describeChapterOcrError,
+  describeChapterScanError,
   describeChapterOcrLanguageUsage,
   describeChapterOcrTargetsUnavailable,
   describePaddleBytes,
   describePaddleInstallResult,
   editedChapterRowCount,
+  fillChapterGuideNames,
   fillEmptyAndPlaceholderDefaults,
   formatChapterTimestamp,
+  hasFixedChapterCandidate,
   isChapterScanFor,
   sameChapterTimeline,
   isChapterOcrEngine,
   isChapterOcrLanguage,
   chapterWarnings,
   isPlaceholderChapterName,
-  mergeChapterRowsWithOcr,
   menuSequenceSize,
   orderedOcrCandidates,
   paddleDownloadButtonLabel,
@@ -55,6 +59,7 @@ import {
   aiOcrResult, aiReady, aiTarget, readAiChoice, rememberAiChoice, rememberKeyReference, withoutSavedKey, type AiChoice,
 } from "../lib/chapterAi";
 import { ChapterNameTable } from "./ChapterNameTable";
+import { ChapterTimelineSource, useChapterTimelineSource } from "./ChapterTimelineSource";
 import { useChapterEdits } from "../hooks/useChapterEdits";
 import { MkvToolSetup, useMkvTools, refreshToolStatus } from "./MkvToolSetup";
 import { formatBytes } from "../lib/format";
@@ -169,7 +174,7 @@ export interface ChapterOcrCardProps {
    */
   allowPickTargetMkv?: boolean;
   onPickMkv?: (path: string) => void;
-  /** `chapter_scan` 来源：盘符 / ISO 路径 / BDMV 目录（已由 `resolveChapterScanSource` 解析）。 */
+  /** `chapter_scan` 来源：盘符 / ISO 路径 / BDMV 目录 / 本机 MKV。 */
   source: string;
   /** 来源不可用原因（`null` = 可用；例如 `dev` 设备路径不支持章节扫描）。 */
   sourceReason: string | null;
@@ -177,6 +182,7 @@ export interface ChapterOcrCardProps {
   sourceScope?: string;
   /** 结果行的已知标题与播放列表。仅独立工具省略此字段。 */
   resultTitle?: ChapterOcrTitleBinding | null;
+  guideMatch?: import("../lib/types").DiscGuideMatch | null;
   /** 当前标题表（`null` = 尚未探测；用于目标标题下拉，不再要求唯一最长主轨）。 */
   titles: BdTitleDto[] | null;
   /** 当前勾选的标题：只作为下拉**默认建议**，不限制可选范围。 */
@@ -222,17 +228,18 @@ interface ChapterTitleChoice {
  * 4. 用户逐行校对/软排除后「④ 写入 MKV」→ `chapter_apply(本行 mkvPath, rows[].startNs + name)`。
  *
  * 可用的结果行标题带有明确绑定。无法确定产物归属或原选择失效时，由用户选定标题。
- * 时间戳唯一来源是 `chapter_scan` 的 MPLS `startNs`，本卡从不解析菜单时间。
+ * 也可直接编辑 MKV 自带的章节。时间戳只使用 `chapter_scan` 的 `startNs`。
  */
 export function ChapterOcrCard({
   mkvPath,
   mkvFileName,
   allowPickTargetMkv = false,
   onPickMkv,
-  source,
-  sourceReason,
-  sourceScope,
+  source: inputSource,
+  sourceReason: inputSourceReason,
+  sourceScope: inputScope,
   resultTitle,
+  guideMatch,
   titles,
   selected,
   busy,
@@ -247,12 +254,14 @@ export function ChapterOcrCard({
   const { features, isWebUi, can, loaded } = useHostCapabilities();
   const [busyKind, setBusyKind] = useState<ChapterOcrAction | null>(null);
   const [capture, setCapture] = useState<ChapterCaptureDto | null>(null);
-  /** 浏览器端使用主机上的章节菜单截图缓存。 */
+  /** 无盘校对和浏览器端都可使用主机上的章节菜单截图缓存。 */
   const [manualCapturePath, setManualCapturePath] = useState("");
+  const [cacheOpen, setCacheOpen] = useState(false);
   /** 最近一次已完成识别的截图路径（用于区分「待识别的新截图」与「已识别页」，保证单一主按钮焦点）。 */
   const [recognizedCapturePath, setRecognizedCapturePath] = useState<string | null>(null);
   const settingsPanelId = useId();
   const [scan, setScan] = useState<ChapterScanDto | null>(null);
+  const [embeddedScanError, setEmbeddedScanError] = useState<string | null>(null);
   const [ocr, setOcr] = useState<ChapterOcrDto | null>(null);
   const beforePage = useRef<ChapterOcrRow[]>([]);
   const { rows, menuOrder, pageStart, loadRows, editRows, finishTyping, canUndo, canRedo, undo, redo } = useChapterEdits();
@@ -321,27 +330,34 @@ export function ChapterOcrCard({
 
   const pickedMkv = allowPickTargetMkv ? pickedMkvPath : null;
   const boundMkvPath = pickedMkv ?? mkvPath;
-  usePublishChapterDraft(boundMkvPath, heldPage ? null : scan, rows);
+  const timeline = useChapterTimelineSource(boundMkvPath, inputSource, inputSourceReason, inputScope);
+  const { source, sourceReason, sourceScope, embedded } = timeline;
+  const menuAvailable = !embedded || (timeline.canChoose && onPlayMenu !== null);
+  const canCapture = menuAvailable && features.menuCapture;
+  const canBrowseCache = !isWebUi && features.nativeDialog;
+  usePublishChapterDraft(boundMkvPath, heldPage || embeddedScanError ? null : scan, rows);
   const boundMkvFileName = pickedMkv === null ? mkvFileName : pickedMkv.split(/[\\/]/u).pop() ?? "";
   useLayoutEffect(() => { setPickedMkvPath(null); }, [allowPickTargetMkv, mkvPath]);
 
   const titleScope = JSON.stringify([
-    source, sourceReason, sourceScope, mkvPath, boundMkvPath, resultTitle === undefined,
+    embedded, source, sourceReason, sourceScope, mkvPath, boundMkvPath, resultTitle === undefined,
+    embedded ? resultTitle?.titleId : null,
   ]);
   const candidates = useMemo(() => {
+    if (embedded) return [];
     const eligible = chapterOcrTargetTitles(titles);
     return resultTitle == null ? eligible : eligible.filter((title) => title.id === resultTitle.titleId);
-  }, [resultTitle, titles]);
+  }, [embedded, resultTitle, titles]);
   const activeChoice = targetChoice?.scope === titleScope ? targetChoice : null;
   const selectedDirectPlaylistId = directChoice?.scope === titleScope ? directChoice.playlistId : null;
   const directMode =
-    resultTitle === undefined && activeChoice === null && candidates.length === 0 &&
+    !embedded && resultTitle === undefined && activeChoice === null && candidates.length === 0 &&
     sourceReason === null && source.trim() !== "";
   const suggestion = useMemo(
     () => suggestChapterOcrTarget({ titles, selected, mkvPath: boundMkvPath }),
     [boundMkvPath, titles, selected],
   );
-  const automaticTitle = resultTitle === undefined
+  const automaticTitle = embedded ? null : resultTitle === undefined
     ? (suggestion.needsConfirm ? null : suggestion.title)
     : resultTitle === null
       ? null
@@ -367,12 +383,17 @@ export function ChapterOcrCard({
     ? describeChapterOcrTargetsUnavailable(titles)
     : tr("标题 #{0} 缺少可用于章节命名的播放列表，请确认原盘后重新读取标题。", resultTitle.titleId);
   const mplsId = directMode ? selectedDirectPlaylistId : effectiveTitle?.sourceMpls ?? null;
+  const guideTitleId = embedded ? resultTitle && resultTitle.titleId : effectiveTitle?.id ?? null;
+  const guide = chapterGuideForTarget(boundMkvPath === mkvPath ? guideMatch : null, guideTitleId);
+  const guideFill = useMemo(() => scan && guide?.chapterNames?.length && rows.length
+    ? fillChapterGuideNames(scan, rows, guide.chapterNames) : null, [guide, rows, scan]);
   const workScope = JSON.stringify([titleScope, directMode, effectiveTitle?.id, mplsId]);
   const detached = useChapterPreviewWindow(workScope, capture, previewUrl, isWebUi || !IS_TAURI_RUNTIME);
   const workScopeRef = useRef(workScope);
   const generationRef = useRef(0);
   const actionRef = useRef<ChapterOcrAction | null>(null);
   const scanSequenceRef = useRef(0);
+  const lastEmbeddedRead = useRef<string | null>(null);
   useLayoutEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -444,8 +465,8 @@ export function ChapterOcrCard({
   // 跨主机访问时，浏览器记住的 Windows 引擎可能不可用。不改写其它主机的偏好。
   useEffect(() => {
     if (!windowsSupported && engine === "windows") setEngine("auto");
-    if (installBusy || needsModels) setSettingsOpen(true);
-  }, [engine, installBusy, needsModels, windowsSupported]);
+    if (installBusy || (needsModels && (!embedded || capture !== null))) setSettingsOpen(true);
+  }, [capture, embedded, engine, installBusy, needsModels, windowsSupported]);
 
   /** Esc 关闭截图浮层 / 批量粘贴抽屉（键盘可达性）。 */
   useEffect(() => {
@@ -606,6 +627,7 @@ export function ChapterOcrCard({
     setRecognizedCapturePath(null);
     beforePage.current = [];
     setScan(null);
+    setEmbeddedScanError(null);
     setOcr(null);
     loadRows([]);
     setHeldPage(null);
@@ -623,6 +645,7 @@ export function ChapterOcrCard({
   useLayoutEffect(() => {
     if (workScopeRef.current === workScope) return;
     workScopeRef.current = workScope;
+    lastEmbeddedRead.current = null;
     generationRef.current += 1;
     actionRef.current = null;
     setBusyKind(null);
@@ -630,6 +653,7 @@ export function ChapterOcrCard({
     previewCaptureRef.current = null;
     setCapture(null);
     setManualCapturePath("");
+    setCacheOpen(false);
     setCaptureError(null);
     setPreviewUrl(null);
     setPreviewFailed(false);
@@ -653,7 +677,7 @@ export function ChapterOcrCard({
     const isCurrentDiscovery = () => !cancelled && isCurrent(generation) && scanSequenceRef.current === sequence;
     chapterScan(scanSource, null)
       .then((dto) => {
-        if (!isCurrentDiscovery() || dto.source !== scanSource) return;
+        if (!isCurrentDiscovery() || !isChapterScanFor(dto, scanSource, null)) return;
         if (dto.candidates.length > 0) setDirectCandidates(dto.candidates);
       })
       .catch((error: unknown) => {
@@ -704,7 +728,7 @@ export function ChapterOcrCard({
     boundMkvFileName.trim() ||
     (boundMkvPath.trim().split(/[\\/]/u).pop() ?? "");
   const directNeedsChoice = directMode && mplsId === null && directCandidates.length > 1;
-  const targetReady = (directMode && !directNeedsChoice) || effectiveTitle !== null;
+  const targetReady = embedded || (directMode && !directNeedsChoice) || effectiveTitle !== null;
   const recognizeDisabled =
     locked ||
     engineUnavailable ||
@@ -721,10 +745,10 @@ export function ChapterOcrCard({
   const restoreMenu = onRestartMenu ?? onPlayMenu;
   const captureFresh = capture !== null && capture.path !== recognizedCapturePath;
   /** 步骤 ①②③ 始终最多只有 1 个主按钮焦点；全部识别完后把主焦点让给底部「④ 写入 MKV」。 */
-  const playPrimary = !needsModels && !playerRunning && onPlayMenu !== null && capture === null && rows.length === 0;
+  const playPrimary = !embedded && !needsModels && !playerRunning && onPlayMenu !== null && capture === null && rows.length === 0;
   const recognizePrimary = !needsModels && captureFresh && !heldPage;
   const capturePrimary =
-    !needsModels && !heldPage && !playPrimary &&
+    !embedded && !needsModels && !heldPage && !playPrimary &&
     !recognizePrimary && rows.length === 0;
   const totalDurationLabel =
     scan !== null ? formatChapterTimestamp(scan.totalDurationNs) : "—";
@@ -738,10 +762,10 @@ export function ChapterOcrCard({
     validation.emptyIndices.length > 0 ||
     validation.tooLongIndices.length > 0 ||
     validation.controlCharIndices.length > 0;
-  const canApply = heldPage === null && hasBoundMkv && scan !== null && activeCount > 0 && !hasInvalidNames &&
+  const canApply = !embeddedScanError && heldPage === null && hasBoundMkv && scan !== null && activeCount > 0 && !hasInvalidNames &&
     !manualDisabled && !writeInFlight && !fileBusy;
   const applyDisabledReason = fileBusy ?? (
-    heldPage ? tr("请先决定是否使用这张选集菜单") : !hasBoundMkv
+    embeddedScanError ? tr("请重新读取时间轴") : heldPage ? tr("请先决定是否使用这张选集菜单") : !hasBoundMkv
       ? tr("尚未选择目标 MKV，请先点击「选择 MKV…」指定文件")
       : activeCount === 0
         ? tr("没有生效章节")
@@ -786,6 +810,7 @@ export function ChapterOcrCard({
   const handleCapture = useCallback(async () => {
     const generation = beginAction("capture");
     if (generation === null) return;
+    setManualCapturePath("");
     setCaptureError(null);
     setApplyError(null);
     setApplyResult(null);
@@ -819,27 +844,38 @@ export function ChapterOcrCard({
     }
   }, [beginAction, finishAction, isCurrent, onNotify]);
 
-  /** 浏览器端通过章节预览校验缓存路径后才采用截图。 */
-  const handleUseManualCapture = useCallback(async () => {
-    const rawPath = manualCapturePath.trim();
-    if (rawPath === "") return;
+  /** 退盘后仍可使用缓存截图，采用前在后端做相同的预览及路径校验。 */
+  const handleUseManualCapture = useCallback(async (browse = false) => {
+    if (browse ? !canBrowseCache : !manualCapturePath.trim()) return;
     const generation = beginAction("capture");
     if (generation === null) return;
-    previewCaptureRef.current = null;
-    setCapture(null);
-    setHeldPage(null);
-    setOcr(null);
-    setRecognizedCapturePath(null);
-    setPreviewUrl(null);
-    setPreviewFailed(false);
-    setPreviewLoading(false);
-    setZoomOpen(false);
-    setCaptureError(null);
-    setNotice(null);
     try {
+      let rawPath = manualCapturePath.trim();
+      if (browse) {
+        const selected = await dialogPickFile({
+          title: tr("用缓存截图校对"),
+          defaultPath: capture?.path ?? null,
+          filters: [{ name: tr("菜单截图"), extensions: ["png", "jpg", "jpeg", "webp"] }],
+        });
+        if (!selected || !isCurrent(generation)) return;
+        rawPath = selected;
+        setManualCapturePath(rawPath);
+      }
+      previewCaptureRef.current = null;
+      setCapture(null);
+      setHeldPage(null);
+      setOcr(null);
+      setRecognizedCapturePath(null);
+      setPreviewUrl(null);
+      setPreviewFailed(false);
+      setPreviewLoading(false);
+      setZoomOpen(false);
+      setCaptureError(null);
+      setNotice(null);
       const url = await chapterPreview(rawPath);
       if (!isCurrent(generation)) return;
       setCapture({ path: rawPath, bytes: 0, flags: "manual", playerPid: null, capturedAtMs: Date.now() });
+      setCacheOpen(false);
       setPreviewUrl(url);
       setOcrError(null);
       setRawLineHint(null);
@@ -848,11 +884,11 @@ export function ChapterOcrCard({
     } finally {
       finishAction(generation);
     }
-  }, [beginAction, finishAction, isCurrent, manualCapturePath]);
+  }, [beginAction, canBrowseCache, capture, finishAction, isCurrent, manualCapturePath]);
 
   const placeMenu = useCallback((scanDto: ChapterScanDto, ocrDto: ChapterOcrDto, previous: ChapterOcrRow[]) => {
     if (!capture) return;
-    const targetText = effectiveTitle === null
+    const targetText = embedded ? tr("MKV 内嵌章节") : effectiveTitle === null
       ? tr("播放列表 {0}", scanDto.playlistId ?? scanDto.playlistPath)
       : tr("标题 #{0} · {1}", effectiveTitle.id, chapterTitleMplsLabel(effectiveTitle));
     setHeldPage(null);
@@ -864,7 +900,9 @@ export function ChapterOcrCard({
     const count = menuSequenceSize(ocrDto, order);
     const latestStart = Math.max(0, scanDto.chapters.length - count);
     let start = 0;
-    if (count > 0 && previous.length > 0) {
+    const fullPageWithProtectedNames = count === scanDto.chapters.length &&
+      previous.every((row) => row.padded || row.edited || hasFixedChapterCandidate(row));
+    if (count > 0 && previous.length > 0 && !fullPageWithProtectedNames) {
       start = rereading
         ? (pageStart <= latestStart ? pageStart : -1)
         : previous.findIndex((row, position) =>
@@ -872,12 +910,10 @@ export function ChapterOcrCard({
             .every((item) => item.padded && !item.edited));
     }
     if (!rereading) beforePage.current = buildManualChapterRows(scanDto, previous);
-    const merged = mergeChapterRowsWithOcr({
-      chapters: scanDto.chapters,
+    const merged = buildChapterOcrRows(scanDto, {
+      ...ocrDto,
       candidates: start < 0 ? [] : orderedOcrCandidates(ocrDto, order, start),
-      previous,
-      totalDurationNs: scanDto.totalDurationNs,
-    });
+    }, previous);
     setOcr(ocrDto);
     setRecognizedCapturePath(capture.path);
     if (ocrDto.engine === "ai") {
@@ -890,14 +926,16 @@ export function ChapterOcrCard({
     const title = start < 0 ? tr("本页已识别，尚未填入") : previous.length > 0 ? tr("已追加识别当前页") : tr("章节名识别完成");
     setNotice(null);
     onNotify?.(start < 0 ? "warn" : "success", title, tr("{0} · 共 {1} 章", targetText, merged.length));
-  }, [capture, editRows, effectiveTitle, loadRows, menuOrder, onNotify, pageStart, recognizedCapturePath]);
+  }, [capture, editRows, effectiveTitle, embedded, loadRows, menuOrder, onNotify, pageStart, recognizedCapturePath]);
 
-  const handleReadChapters = useCallback(async (mode: "manual" | "ocr") => {
+  const handleReadChapters = useCallback(async (mode: "manual" | "ocr", auto = false) => {
     if (manualDisabled || (mode === "ocr" && recognizeDisabled)) return;
     const generation = beginAction("scan");
     if (generation === null) return;
     scanSequenceRef.current += 1;
+    if (embedded) lastEmbeddedRead.current = workScope;
     const scanSource = source.trim();
+    let readingEmbedded = embedded;
     setOcrError(null);
     setApplyError(null);
     setApplyResult(null);
@@ -907,24 +945,37 @@ export function ChapterOcrCard({
       const scanDto = await chapterScan(scanSource, mplsId);
       if (!isCurrent(generation)) return;
       if (!isChapterScanFor(scanDto, scanSource, mplsId)) {
+        if (embedded) throw new Error(tr("内嵌章节与当前 MKV 不匹配，请重新读取。"));
         clearDraft();
         throw new Error(tr("[MPLS_PLAYLIST_ID_MISMATCH] 返回的章节时间与当前来源或所选播放列表不一致。"));
       }
+      const samePlaylist = scan !== null && sameChapterTimeline(scan, scanDto);
+      // 识别前的复核若发现文件变动，保留可供核对的原稿，停止识别、共享和写入。
+      if (embedded && mode === "ocr" && scan && !samePlaylist && rowsRef.current.length) {
+        throw new Error(tr("内嵌章节与当前 MKV 不匹配，请重新读取。"));
+      }
+      readingEmbedded = false;
+      setEmbeddedScanError(null);
       if (directMode && scanDto.candidates.length > 0) setDirectCandidates(scanDto.candidates);
       if (directMode && mplsId === null && scanDto.candidates.length > 1) {
         setNotice("choose");
         return;
       }
-      const samePlaylist = scan !== null && sameChapterTimeline(scan, scanDto);
       if (scan !== null && !samePlaylist) clearDraft();
       if (scanDto.chapters.length === 0) {
         clearDraft();
         setScan(scanDto);
-        setOcrError(tr("[CHAPTERS_EMPTY] 播放列表中没有章节标记。"));
+        setOcrError(embedded ? tr("此 MKV 没有内嵌章节。") : tr("[CHAPTERS_EMPTY] 播放列表中没有章节标记。"));
         return;
       }
-      const previous = samePlaylist ? rowsRef.current : [];
-      const targetText = effectiveTitle === null
+      let previous = samePlaylist ? rowsRef.current : [];
+      if (embedded && samePlaylist && scan?.embeddedNames?.some((name, i) => name !== scanDto.embeddedNames?.[i])) {
+        // 同一文件的时间点没有变化，但内嵌名有更新。保留手工校正和已采用的盘表名。
+        previous = buildManualChapterRows(scanDto, previous);
+        setScan(scanDto);
+        loadRows(previous, { menuOrder, pageStart });
+      }
+      const targetText = embedded ? tr("MKV 内嵌章节") : effectiveTitle === null
         ? tr("播放列表 {0}", scanDto.playlistId ?? scanDto.playlistPath)
         : tr("标题 #{0} · {1}", effectiveTitle.id, chapterTitleMplsLabel(effectiveTitle));
       if (mode === "ocr" && capture !== null) {
@@ -952,7 +1003,8 @@ export function ChapterOcrCard({
         setHeldPage(null);
         setScan(scanDto);
         if (!samePlaylist) loadRows(buildManualChapterRows(scanDto));
-        onNotify?.("success", tr("已读取 MPLS 章节时间"), tr("{0} · 共 {1} 章", targetText, scanDto.chapters.length));
+        if (!auto) onNotify?.("success", embedded ? tr("已读取 MKV 内嵌章节") : tr("已读取 MPLS 章节时间"),
+          tr("{0} · 共 {1} 章", targetText, scanDto.chapters.length));
       }
     } catch (error) {
       if (!isCurrent(generation)) return;
@@ -962,9 +1014,10 @@ export function ChapterOcrCard({
         if (code === "OCR_AI_KEY_MISSING" && ai.keyRef && !ai.provider.apiKey) setAi(withoutSavedKey(ai));
         if (code === "OCR_AI_AUTH" || code?.startsWith("OCR_AI_KEY_")) setSettingsOpen(true);
       }
-      setOcrError(raw);
-      const title = mode === "ocr" ? tr("识别章节名失败") : tr("读取 MPLS 章节时间失败");
-      onNotify?.("error", title, describeChapterOcrError(raw) ?? raw);
+      if (readingEmbedded) setEmbeddedScanError(raw);
+      else setOcrError(raw);
+      const title = mode === "ocr" ? tr("识别章节名失败") : embedded ? tr("读取时间轴失败") : tr("读取 MPLS 章节时间失败");
+      if (!auto) onNotify?.("error", title, describeChapterScanError(raw, readingEmbedded) ?? raw);
     } finally {
       finishAction(generation);
     }
@@ -977,19 +1030,31 @@ export function ChapterOcrCard({
     clearDraft,
     directMode,
     effectiveTitle,
+    embedded,
     engine,
     finishAction,
     isCurrent,
     language,
     manualDisabled,
+    menuOrder,
     mplsId,
     onNotify,
+    pageStart,
     recognizeDisabled,
     loadRows,
     placeMenu,
     scan,
     source,
+    workScope,
   ]);
+
+  // 只自动读取本机内嵌章节。清空草稿后保持空白，识别与写入始终需要用户操作。
+  useEffect(() => {
+    if (!IS_TAURI_RUNTIME || !embedded || manualDisabled || fileBusy || lastEmbeddedRead.current === workScope) return;
+    let cancelled = false;
+    queueMicrotask(() => { if (!cancelled) void handleReadChapters("manual", true); });
+    return () => { cancelled = true; };
+  }, [embedded, fileBusy, handleReadChapters, manualDisabled, workScope]);
 
   const changePageLayout = (order: ChapterMenuOrder, start: number) => {
     if (locked || !scan || !ocr || !sequenceSize || capture?.path !== recognizedCapturePath) return;
@@ -997,16 +1062,14 @@ export function ChapterOcrCard({
     const baseline = new Map(beforePage.current.map((row) => [row.startNs, row]));
     editRows((previous) => {
       if (start < 0) return previous;
-      return mergeChapterRowsWithOcr({
-        chapters: scan.chapters,
+      return buildChapterOcrRows(scan, {
+        ...ocr,
         candidates: orderedOcrCandidates(ocr, order, start),
-        previous: previous.map((row) => {
-          const prior = baseline.get(row.startNs);
-          if (row.edited || !prior) return row;
-          return { ...prior, edited: false, exclusion: row.exclusion };
-        }),
-        totalDurationNs: scan.totalDurationNs,
-      });
+      }, previous.map((row) => {
+        const prior = baseline.get(row.startNs);
+        if (row.edited || hasFixedChapterCandidate(row) || !prior) return row;
+        return { ...prior, edited: false, exclusion: row.exclusion };
+      }));
     }, undefined, { menuOrder: order, pageStart: start });
   };
 
@@ -1024,7 +1087,7 @@ export function ChapterOcrCard({
     setNotice("cleared");
   }, [clearDraft, locked]);
 
-  /** 批量粘贴：只填名称，`startNs` 完全来自 MPLS、绝不改动。 */
+  /** 批量粘贴只填名称，不改动扫描得到的 `startNs`。 */
   const handleBatchApply = useCallback(() => {
     if (locked || batchPreview.appliedCount === 0) return;
     editRows(batchPreview.rows);
@@ -1119,9 +1182,9 @@ export function ChapterOcrCard({
     }
   }, [beginAction, boundMkvPath, canApply, finishAction, isCurrent, onNotify, rows]);
 
-  const renderError = (prefix: string, raw: string): ReactNode => {
+  const renderError = (prefix: string, raw: string, readingEmbedded = false): ReactNode => {
     const code = chapterErrorCode(raw);
-    const hint = describeChapterOcrError(raw);
+    const hint = describeChapterScanError(raw, readingEmbedded);
     return (
       <div className="chapter-ocr-error" role="alert">
         <div className="chapter-ocr-error-head">
@@ -1132,7 +1195,7 @@ export function ChapterOcrCard({
           ? <TaskDetails message={raw} />
           : <pre className="chapter-ocr-error-text mono">{raw}</pre>}
         {hint !== null && <div className="chapter-ocr-error-hint">{hint}</div>}
-        {code === "CHAPTER_PLAYER_NOT_RUNNING" && onPlayMenu !== null && (
+        {code === "CHAPTER_PLAYER_NOT_RUNNING" && menuAvailable && onPlayMenu !== null && (
           <div className="chapter-ocr-error-actions">
             <button
               type="button"
@@ -1170,8 +1233,17 @@ export function ChapterOcrCard({
     );
   };
 
+  const readButton = (
+    <button type="button" className={`btn small ${embedded && !rows.length && !recognizePrimary ? "primary" : "ghost"}`}
+      data-chapter-action="manual-scan" onClick={() => void handleReadChapters("manual")}
+      disabled={manualDisabled} title={embedded ? tr("读取 MKV 内嵌章节") : tr("仅读取 MPLS 时间")}>
+      {embedded ? scanBusy ? tr("读取中…") : scan ? tr("重新读取") : tr("读取 MKV 内嵌章节")
+        : scanBusy ? tr("正在读取 MPLS…") : tr("仅读时间 / 手动")}
+    </button>
+  );
+
   return (
-    <section className="chapter-ocr" aria-label={tr("章节命名与写入 MKV")}>
+    <section className="chapter-ocr" data-timeline={embedded ? "mkv" : "mpls"} aria-label={tr("章节命名与写入 MKV")}>
       {/* ── 紧凑头：产物 + 目标标题 + 建议警示 + 设置/收起 ───────────────── */}
       <header className="chapter-ocr-head">
         <div className="chapter-ocr-head-main">
@@ -1196,7 +1268,8 @@ export function ChapterOcrCard({
           )}
         </div>
         <div className="chapter-ocr-head-controls">
-          <label className="chapter-ocr-target-select">
+          <ChapterTimelineSource timeline={timeline} disabled={busy || applyBusy || pickMkvBusy || !!fileBusy} />
+          {!embedded && <label className="chapter-ocr-target-select">
             <span>{directMode ? tr("播放列表") : tr("目标标题")}</span>
             <select
               value={
@@ -1256,7 +1329,7 @@ export function ChapterOcrCard({
                 </>
               )}
             </select>
-          </label>
+          </label>}
           {effectiveTitle !== null ? (
             <span className="badge ok">
               {activeChoice?.automatic === false ? tr("已手动选定") : tr("已匹配标题")}
@@ -1294,7 +1367,7 @@ export function ChapterOcrCard({
         </div>
       </header>
 
-      {(sourceReason !== null || (!directMode && targetsUnavailable !== null)) && (
+      {(sourceReason !== null || (!embedded && !directMode && targetsUnavailable !== null)) && (
         <div className="hint-line chapter-ocr-target-hint" role="note">
           {sourceReason !== null
             ? tr("章节扫描来源不可用：{0}", sourceReason)
@@ -1621,7 +1694,14 @@ export function ChapterOcrCard({
       {/* ── 4 步动作条 + 右侧工具（1100px 下自然换行）──────────────────────── */}
       <div className="chapter-ocr-actions" role="toolbar" aria-label={tr("章节 OCR 操作")}>
         <div className="chapter-ocr-actions-steps">
-          {features.playback &&
+          {embedded && readButton}
+          {embedded && (
+            <button type="button" className="btn small ghost" data-chapter-action="cached-menu"
+              aria-expanded={cacheOpen} onClick={() => setCacheOpen((open) => !open)}>
+              {tr("用缓存截图校对")}
+            </button>
+          )}
+          {menuAvailable && features.playback &&
             (playerRunning ? (
               <>
                 <span className="chapter-ocr-running-badge" title={tr("可直接截取当前菜单")}>
@@ -1652,7 +1732,7 @@ export function ChapterOcrCard({
                 {menuPlayBusy ? tr("正在启动菜单…") : tr("① 播放光盘菜单")}
               </button>
             ) : null)}
-          {features.menuCapture ? (
+          {canCapture ? (
             <button
               type="button"
               className={`btn small ${capturePrimary ? "primary" : "ghost"}`}
@@ -1663,7 +1743,7 @@ export function ChapterOcrCard({
               {captureBusy ? tr("正在截取…") : capture === null ? tr("② 截取当前菜单") : tr("② 重新截取当前菜单")}
             </button>
           ) : null}
-          <button
+          {(!embedded || capture) && <button
             type="button"
             className={`btn small ${recognizePrimary ? "primary" : "ghost"}`}
             data-chapter-action="recognize"
@@ -1688,26 +1768,18 @@ export function ChapterOcrCard({
             }
           >
             {scanBusy
-              ? tr("正在读取 MPLS…")
+              ? embedded ? tr("读取中…") : tr("正在读取 MPLS…")
               : ocrBusy
                 ? ai ? tr("AI 识别中…") : tr("正在 OCR…")
+                : embedded ? ai ? tr("AI 识别截图") : tr("OCR 识别截图")
                 : ai ? tr("③ AI 识别本页")
                 : capture && !captureFresh
                   ? tr("③ 重新识别")
                   : hasRecognizedNames ? tr("③ 追加识别当前页") : tr("③ 识别章节名")}
-          </button>
+          </button>}
         </div>
         <div className="chapter-ocr-actions-utils">
-          <button
-            type="button"
-            className="btn small ghost"
-            data-chapter-action="manual-scan"
-            onClick={() => void handleReadChapters("manual")}
-            disabled={manualDisabled}
-            title={tr("仅读取 MPLS 时间")}
-          >
-            {scanBusy ? tr("正在读取 MPLS…") : tr("仅读时间 / 手动")}
-          </button>
+          {!embedded && readButton}
           <button
             type="button"
             className="btn small ghost"
@@ -1736,10 +1808,11 @@ export function ChapterOcrCard({
         </div>
       </div>
 
-      {!features.menuCapture && (
+      {(embedded ? cacheOpen : !canCapture) && (
         <div className="chapter-ocr-manual-capture">
           <div className="capability-note">
-            {tr("浏览器端仅支持读取主机上的菜单截图缓存（cache/chapter-menu）。请填写截图完整路径，可从桌面端的「截图详情」复制。")}
+            {canBrowseCache ? tr("请选择 cache/chapter-menu 中的菜单截图，或从「截图详情」复制完整路径。")
+              : tr("浏览器端仅支持读取主机上的菜单截图缓存（cache/chapter-menu）。请填写截图完整路径，可从桌面端的「截图详情」复制。")}
           </div>
           <div className="mkv-inline-row">
             <input
@@ -1749,13 +1822,24 @@ export function ChapterOcrCard({
               spellCheck={false}
               autoComplete="off"
               placeholder={tr("章节菜单缓存中的截图绝对路径")}
-              aria-label={tr("服务器菜单截图路径")}
+              aria-label={isWebUi ? tr("服务器菜单截图路径") : tr("菜单截图路径")}
               disabled={locked}
               onChange={(event) => setManualCapturePath(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter") void handleUseManualCapture();
               }}
             />
+            {canBrowseCache && (
+              <button
+                type="button"
+                className="btn small ghost"
+                data-chapter-action="browse-cache"
+                onClick={() => void handleUseManualCapture(true)}
+                disabled={locked}
+              >
+                {tr("浏览…")}
+              </button>
+            )}
             <button
               type="button"
               className="btn small ghost"
@@ -1816,7 +1900,8 @@ export function ChapterOcrCard({
         </div>
       )}
 
-      {captureError !== null && renderError(features.menuCapture ? tr("截取菜单失败") : tr("加载缓存截图失败"), captureError)}
+      {captureError !== null && renderError(canCapture && !manualCapturePath ? tr("截取菜单失败") : tr("加载缓存截图失败"), captureError)}
+      {embeddedScanError && renderError(tr("读取时间轴失败"), embeddedScanError, true)}
       {ocrError !== null && renderError(tr("读取/识别章节失败"), ocrError)}
 
       {notice !== null && (
@@ -1987,7 +2072,7 @@ export function ChapterOcrCard({
               <div className="chapter-ocr-summary">
                 <strong>{rows.length ? activeCount + tr(" 章") : tr("章节名称")}</strong>
                 {excludedCount > 0 && <span>{tr("排除 {0} 章", excludedCount)}</span>}
-                {scan && <span>{totalDurationLabel} · MPLS</span>}
+                {scan && <span>{totalDurationLabel} · {embedded ? "MKV" : "MPLS"}</span>}
                 {validation.placeholderCount > 0 && (
                   <span className="chapter-pending">{tr("{0} 个待核对", validation.placeholderCount)}</span>
                 )}
@@ -2014,6 +2099,25 @@ export function ChapterOcrCard({
                 </div>
               )}
             </div>
+
+            {!heldPage && !embeddedScanError && guide && scan && guideFill && (
+              <div className="chapter-ocr-rows-head chapter-guide" role="status">
+                <strong>{tr("盘表 · {0}", guide.name.trim() || tr("标题 #{0}", guide.titleId))}</strong>
+                {!guideFill.aligned ? (
+                  <span className="chapter-pending">{guide.chapterNames.length === scan.chapters.length
+                    ? tr("章节顺序或时间点不一致，请重新读取时间轴。")
+                    : tr("盘表 {0} 章，时间轴 {1} 章，无法逐章对应。", guide.chapterNames.length, scan.chapters.length)}</span>
+                ) : guideFill.count ? (
+                  <button type="button" className="btn small ghost" disabled={locked}
+                    data-chapter-action="fill-guide-names"
+                    title={tr("只填未编辑的空位，保留内嵌名和已校对的名称。")}
+                    onClick={() => {
+                      beginCorrection();
+                      editRows((current) => fillChapterGuideNames(scan, current, guide.chapterNames).rows);
+                    }}>{tr("用盘表填空（{0}）", guideFill.count)}</button>
+                ) : <span>{tr("盘表没有可补填的名称")}</span>}
+              </div>
+            )}
 
             {!heldPage && !manualMenu && ocr && sequenceSize > 0 && capture?.path === recognizedCapturePath &&
               (ocr.layout || sequenceSize < rows.length || pageStart < 0) && (
@@ -2048,10 +2152,11 @@ export function ChapterOcrCard({
             {rows.length === 0 ? (
               <div className="chapter-ocr-rows-empty">
                 {heldPage ? tr("选集页通常列出整卷集数。这里编辑的是单个视频的章节。")
+                  : embedded ? tr("读取 MKV 内嵌章节后，可编辑、粘贴或识别名称。")
                   : tr("识别菜单中的章节或曲目名，也可点「仅读时间 / 手动」粘贴歌单。")}
               </div>
             ) : (
-              <ChapterNameTable rows={rows} locked={locked} inputs={rowInputRefs.current}
+              <ChapterNameTable rows={rows} embedded={embedded} locked={locked} inputs={rowInputRefs.current}
                 onFocus={setActiveRowIndex} onBlur={finishTyping}
                 onHistory={(forward) => { beginCorrection(); if (forward) redo(); else undo(); }}
                 onEdit={(change, typing) => {
@@ -2134,13 +2239,14 @@ export function ChapterOcrCard({
                 onClick={() => void handleApply()}
               >
                 {applyBusy ? tr("正在写入…") : validation.placeholderCount
-                  ? tr("保留 {0} 个默认名写入 MKV", validation.placeholderCount) : tr("④ 写入 MKV（{0} 章）", activeCount)}
+                  ? tr("保留 {0} 个默认名写入 MKV", validation.placeholderCount)
+                  : embedded ? tr("写入 MKV（{0} 章）", activeCount) : tr("④ 写入 MKV（{0} 章）", activeCount)}
               </button>
             </div>
           </div>
           {scan !== null && (
             <div className="chapter-ocr-apply-meta">
-              <span className="mono">MPLS {scan.playlistId === null ? scan.playlistPath : `${scan.playlistId}.mpls`}</span>
+              <span className="mono">{embedded ? tr("MKV 内嵌章节") : "MPLS"} {scan.playlistId === null ? scan.playlistPath : `${scan.playlistId}.mpls`}</span>
             </div>
           )}
           {applyResult !== null && (

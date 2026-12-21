@@ -54,6 +54,9 @@
   line-height: 1.55;
 }
 
+.metadata-season:not([hidden]) { display: contents; }
+.metadata-season[hidden] { display: none; }
+
 .metadata-fields .bgm-card {
   display: flex;
   flex-direction: column;
@@ -154,6 +157,36 @@
 .episode-match > span:first-child { overflow-wrap: anywhere; }
 .episode-match > span:last-child { font-weight: 500; }
 .episode-issue { color: var(--warn); }
+.episode-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.episode-title .episode-title-edit {
+  display: block;
+  border: 0;
+  padding: 3px 0;
+  min-width: 0;
+  background: none;
+  box-shadow: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+  text-underline-offset: 3px;
+}
+.episode-title .episode-title-edit:enabled:is(:hover, :focus-visible) {
+  color: var(--laser);
+  text-decoration: underline;
+}
+.episode-title .btn { flex: none; }
+.episode-match input.episode-title-input {
+  min-width: 0;
+  width: 100%;
+  --control-height: 29px;
+  --field-size: 13px;
+}
 .mkv-tool-setup > span { overflow-wrap: anywhere; }
 
 @media (max-height: 650px) {

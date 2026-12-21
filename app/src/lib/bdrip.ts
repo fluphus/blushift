@@ -430,8 +430,14 @@ export function titleChoices(titles: readonly BdTitleDto[]) {
   return { longest, features };
 }
 
-export function defaultSelectedTitleIds(titles: readonly BdTitleDto[], similarLongTitles?: number): number[] {
+export function defaultSelectedTitleIds(
+  titles: readonly BdTitleDto[], similarLongTitles?: number, guide?: DiscTitlesDto["guide"],
+): number[] {
   if (similarLongTitles) return [];
+  if (guide) {
+    const allowed = new Set(titles.filter((item) => !item.suspectedFake).map((item) => item.id));
+    return [...new Set(guide.recommendedIds.filter((id) => allowed.has(id)))];
+  }
   const { longest, features } = titleChoices(titles);
   return features.length || !longest ? features : [longest.id];
 }

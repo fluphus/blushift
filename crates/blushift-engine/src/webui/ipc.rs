@@ -188,6 +188,15 @@ pub(super) fn dispatch_for_run(
             crate::headless_daemon::headless_settings_get(need_runtime(runtime)?)
                 .map_err(DispatchError::Rejected)?,
         ),
+        "capture_history_check" => {
+            let query = required_typed::<crate::capture_history::CaptureQuery>(args, "query")?;
+            need_runtime(runtime)?;
+            to_value(crate::capture_history::check(query).map_err(DispatchError::Rejected)?)
+        }
+        "capture_history_list" => {
+            need_runtime(runtime)?;
+            to_value(crate::capture_history::list().map_err(DispatchError::Rejected)?)
+        }
         "headless_status" => {
             to_value(crate::headless_daemon::headless_status(need_runtime(runtime)?))
         }
@@ -405,6 +414,29 @@ pub(super) fn dispatch_for_run(
         }
 
         // ── 写：Headless 自动抓取 ────────────────────────────────────────
+        "capture_history_write_nfos" => {
+            let id = required_string(args, "jobId")?;
+            let entries = required_typed(args, "entries")?;
+            need_runtime(runtime)?;
+            to_value(
+                crate::capture_history::write_nfos(&id, entries)
+                    .map_err(DispatchError::Rejected)?,
+            )
+        }
+        "capture_history_forget" => {
+            let id = required_string(args, "jobId")?;
+            need_runtime(runtime)?;
+            crate::capture_history::forget(&id).map_err(DispatchError::Rejected)?;
+            Ok(Value::Null)
+        }
+        "headless_resolve_review" => {
+            let id = required_string(args, "reviewId")?;
+            let ids = required_typed::<Option<Vec<u32>>>(args, "titleIds")?;
+            to_value(
+                crate::headless_daemon::headless_resolve_review(need_runtime(runtime)?, id, ids)
+                    .map_err(DispatchError::Rejected)?,
+            )
+        }
         "headless_settings_set" => {
             let settings: HeadlessSettings =
                 serde_json::from_value(complete_headless_settings_payload(args)?).map_err(
@@ -418,9 +450,16 @@ pub(super) fn dispatch_for_run(
             if !settings.output_dir.trim().is_empty() {
                 require_non_root_output_path("Headless 输出目录", &settings.output_dir)?;
             }
+            let revision = optional_string(args, "expectedRevision")?;
+            let preserve_policies = args["settings"].get("drivePolicies").is_none();
             to_value(
-                crate::headless_daemon::headless_settings_set(need_runtime(runtime)?, settings)
-                    .map_err(DispatchError::Rejected)?,
+                crate::headless_daemon::headless_settings_set_checked(
+                    need_runtime(runtime)?,
+                    settings,
+                    revision.as_deref(),
+                    preserve_policies,
+                )
+                .map_err(DispatchError::Rejected)?,
             )
         }
         "headless_run_now" => {
@@ -619,7 +658,8 @@ fn complete_headless_settings_payload(args: &Value) -> Result<Value, DispatchErr
         .keys()
         .map(String::as_str)
         .filter(|field| {
-            !object.contains_key(*field)
+            *field != "drivePolicies"
+                && !object.contains_key(*field)
                 && !HEADLESS_SETTINGS_ALIASES
                     .iter()
                     .any(|(canonical, alias)| *canonical == *field && object.contains_key(*alias))
@@ -968,6 +1008,7 @@ mod tests {
             "makemkv_backup_status",
             "disc_probe_status",
             "headless_status",
+            "capture_history_list",
             "makemkv_cli_drives",
             "player_status",
             "disc_title_thumbnail_cancel",
@@ -1410,6 +1451,7 @@ mod tests {
         // 完整当前对象外的旧字段/别名仍兼容（旧客户端可继续使用完整旧配置）。
         let mut legacy = complete.clone();
         let object = legacy.as_object_mut().expect("默认设置必须是对象");
+        object.remove("drivePolicies");
         let video = object.remove("videoEnabled").expect("videoEnabled");
         object.insert("autoStartOnInsert".to_string(), video);
         let cd = object.remove("cdEnabled").expect("cdEnabled");

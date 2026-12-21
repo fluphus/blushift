@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "repository": "https://github.com/TheDiscDb/data",
+  "commit": "8d1936589ee01cf62cc008c00b8242cffe45cf8b",
+  "license": "MIT",
+  "selected_source_sha256": "26296f188079f66ddc2f9aa302e86e59d863726873e7a6dd2b2d02730b3a7609",
+  "counts": {
+    "Blu-ray_discs": 4720,
+    "DVD_discs": 1782,
+    "UHD_discs": 1237,
+    "box_set_references": 707,
+    "box_sets": 98,
+    "discs": 7739,
+    "empty_discs": 7,
+    "episode_titles": 19771,
+    "excluded_sources": 182,
+    "indexed_sizes": 238222,
+    "movie_discs": 3855,
+    "named_chapters": 38741,
+    "named_titles": 62424,
+    "series_discs": 3884,
+    "titles": 345067,
+    "titles_with_chapters": 3032
+  },
+  "files": {
+    "catalog.zip": {
+      "bytes": 5471121,
+      "sha256": "ca289a9d1b31874e86ec39acfd16d188ed1ea6cecf8d020897dee24b7389877c"
+    },
+    "catalog.json": {
+      "bytes": 31541925,
+      "sha256": "559e765b82cf3edf6be91aea1688a459d03bc73e69e20e1e3db92d7bb289be34"
+    },
+    "index.bin": {
+      "bytes": 1998656,
+      "sha256": "36d28f58243d136b0ec6b52c6f58206d861a793aaa6b7eddc5bb2578c90f36e6"
+    },
+    "LICENSE": {
+      "bytes": 1067,
+      "sha256": "76dbaec0e8c18a04b11aa11a42ffca54856fb0df7063ebcf5552c0ad1197504b"
+    }
+  }
+}

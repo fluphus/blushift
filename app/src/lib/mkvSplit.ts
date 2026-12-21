@@ -1,10 +1,10 @@
 /**
- * MPLS 无损分割 MKV 的**纯函数层**：计划 / 合段 / 命名 / 校验 / 错误提示。
+ * 无损分割 MKV 的**纯函数层**：计划 / 合段 / 命名 / 校验 / 错误提示。
  *
  * 设计约束（Wave B）：
  * - **纯函数**：无 React / 无 IPC / 无运行时依赖，可直接用
  *   `node app/src/lib/mkvSplit.test.ts` 单测；
- * - **时间只认 MPLS**：所有 `startNs` / `endNs` 都来自 `chapter_scan`
+ * - **时间只认扫描结果**：切点只来自 `chapter_scan` 的 MPLS 或 MKV 时间轴
  *   （`playitems[]` / `chapters[]`），本模块绝不解析文件名、菜单文案或用户输入时间；
  * - **不静默丢数据**：短 PlayItem 只做「默认不勾选 + 可一键恢复」；末尾 2s 结束标记只影响
  *   切分边界（避免生成 0 秒鬼集），不删除任何用户可见片段；
@@ -13,9 +13,11 @@
  */
 
 import { labels, tr } from "../i18n/text.ts";
+import { hasOrderedChapterMarks, isChapterScanFor } from "./chapterOcr.ts";
 import type {
   ChapterMarkDto,
   ChapterScanDto,
+  DiscGuideMatch,
   MkvSplitRequestDto,
   SplitRangeInputDto,
   SplitSegmentInputDto,
@@ -52,15 +54,15 @@ export interface SplitPlanSegment {
   included: boolean;
   /** PlayItem 模式：并入上一个生效输出（OP + Part A + Part B 合成一集）。 */
   mergeWithPrev: boolean;
-  /** 起点（ns，来自 MPLS）。 */
+  /** 起点（ns，来自扫描时间轴）。 */
   startNs: number;
-  /** 终点（ns，来自 MPLS）；`null` = 到 EOF。 */
+  /** 终点（ns，来自扫描时间轴）；`null` = 到 EOF。 */
   endNs: number | null;
-  /** 时长（ns，来自 MPLS / 相邻章节起点差）。 */
+  /** 时长（ns，来自扫描结果 / 相邻章节起点差）。 */
   durationNs: number;
   /** 来源标签：`00001.m2ts` 或 `第 1–5 章`。 */
   sourceLabel: string;
-  /** 落入该段的 MPLS 章节数。 */
+  /** 落入该段的章节数。 */
   chapterCount: number;
   /** 自动跳过原因（`null` = 用户可见/未跳过）。 */
   autoSkippedReason: typeof SHORT_PLAYITEM_SKIP_REASON | null;
@@ -634,7 +636,7 @@ export function suggestAnimeChapterStride(
       avgDurationNs >= MIN_OVA_EPISODE_NS && avgDurationNs <= MAX_OVA_EPISODE_NS;
     if (!classicAnime && !ovaOrDouble) continue;
 
-    // 只看平均时长会把正片 + 短花絮误报成等长的两集。按实际 MPLS 切点逐集检查。
+    // 只看平均时长会把正片 + 短花絮误报成等长的两集。按实际章点逐集检查。
     const min = classicAnime ? MIN_ANIME_EPISODE_NS : MIN_OVA_EPISODE_NS;
     const max = classicAnime ? MAX_ANIME_EPISODE_NS : MAX_OVA_EPISODE_NS;
     let plausible = true;
@@ -667,6 +669,44 @@ export function suggestAnimeChapterStride(
   }
 
   return best;
+}
+
+/** 盘表给出明确连播范围时才能建议编号。分集切点须另由当前扫描结果佐证。 */
+export function guideEpisodeRange(guide: DiscGuideMatch | null) {
+  if (!guide) return null;
+  const { season, episode, endEpisode } = guide;
+  // 与离线盘表的 Episode 范围校验一致。仅名称含有集号的花絮不参与。
+  if (guide.kind !== "Episode" ||
+      episode === null || !Number.isSafeInteger(episode) || episode < 1 ||
+      endEpisode === null || !Number.isSafeInteger(endEpisode) || endEpisode <= episode ||
+      endEpisode > 9999 || endEpisode - episode > 256 ||
+      season === null || !Number.isSafeInteger(season) || season < 0 || season > 9999) return null;
+  return { season, episode, endEpisode, count: endEpisode - episode + 1 };
+}
+
+/**
+ * 必须刚好每集相同章数，且真实章点分出的每集时长都在平均值的 ±15% 内。
+ * 不取整章号，不按估算时长补切点，不使用盘表内的文字推算时间。
+ */
+export function suggestGuideChapterCuts(scan: ChapterScanDto, guide: DiscGuideMatch | null): number[] | null {
+  const range = guideEpisodeRange(guide);
+  if (!guide || !range || !isChapterScanFor(scan, scan.source, null) ||
+      (guide.chapterNames.length && guide.chapterNames.length !== scan.chapters.length) ||
+      !hasOrderedChapterMarks(scan)) return null;
+  const marks = effectiveChapterMarks(scan);
+  if (marks.length < range.count || marks.length % range.count !== 0 ||
+      marks[marks.length - 1].startNs >= scan.totalDurationNs) return null;
+  const stride = marks.length / range.count;
+  const firstStart = scan.timestampSource === "mkv" ? 0 : marks[0].startNs;
+  const average = (scan.totalDurationNs - firstStart) / range.count;
+  const cuts: number[] = [];
+  for (let i = 0; i < marks.length; i += stride) {
+    const end = marks[i + stride]?.startNs ?? scan.totalDurationNs;
+    const duration = end - (i === 0 ? firstStart : marks[i].startNs);
+    if (duration <= TRAILING_END_MARK_THRESHOLD_NS || Math.abs(duration - average) > average * 0.15) return null;
+    if (i !== 0) cuts.push(i);
+  }
+  return cuts;
 }
 
 /* ─── 切点计算 ─────────────────────────────────────────────────────────── */
@@ -717,7 +757,7 @@ function chapterRangeLabel(startIndex: number, endIndexExclusive: number): strin
  *
  * - 末尾距片尾 ≤2s 的结束标记不参与分集（不会生成 ghost 0 秒末集）；
  * - 切点会排序、去重、剔除 `0`/越界值；
- * - 最后一段 `endNs = null`（EOF），但展示时长仍按 MPLS 总时长计算。
+ * - 最后一段 `endNs = null`（EOF），但展示时长仍按扫描总时长计算。
  */
 export function buildChapterCutPlan(
   scan: ChapterScanDto,
@@ -744,7 +784,9 @@ export function buildChapterCutPlan(
   for (let boundary = 0; boundary < boundaries.length - 1; boundary += 1) {
     const startChapter = boundaries[boundary];
     const endChapter = boundaries[boundary + 1];
-    const startNs = Math.max(0, toFiniteInt(chapters[startChapter].startNs, 0));
+    // MKV 第一章可能晚于文件起点。首段保留这段片头，避免未设切点就导出缺头的整片。
+    const startNs = startChapter === 0 && scan.timestampSource === "mkv"
+      ? 0 : Math.max(0, toFiniteInt(chapters[startChapter].startNs, 0));
     const nextStartNs =
       endChapter < chapterCount
         ? Math.max(0, toFiniteInt(chapters[endChapter].startNs, startNs))
@@ -1068,6 +1110,8 @@ export const MKV_SPLIT_ERROR_HINTS: Readonly<Record<string, string>> = labels({
     "当前拆分没有实际效果。请添加切点或取消勾选不需要的片段。",
   MKV_SPLIT_CANCELLED:
     "分割已取消，未完成的临时文件已清理，已完成的输出文件已保留。",
+  MKV_SPLIT_UNSUPPORTED_TRACK:
+    "当前 MKVToolNix 不支持拆分其中一条轨道。原文件未改动，可保留整片并用章节导航。",
   MKVMERGE_FAILED:
     "mkvmerge 分割失败，请检查磁盘空间、写入权限和源文件完整性。",
   MKV_SPLIT_RUNNING:

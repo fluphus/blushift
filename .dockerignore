@@ -1,0 +1,47 @@
+# Allow only inputs required to build the embedded WebUI and the Linux binary.
+# In particular, never send local releases, installed tools or NAS volumes.
+**
+!LICENSE
+!NOTICE
+!deps-lock.json
+
+!app/package.json
+!app/package-lock.json
+!app/index.html
+!app/tsconfig.json
+!app/tsconfig.node.json
+!app/vite.config.ts
+!app/public/**
+!app/src/**
+
+!linux-headless/Cargo.toml
+!linux-headless/Cargo.lock
+!linux-headless/src/**
+!crates/blushift-core/Cargo.toml
+!crates/blushift-core/src/**
+!crates/blushift-engine/Cargo.toml
+!crates/blushift-engine/build.rs
+!crates/blushift-engine/src/**
+!crates/blushift-engine/data/**
+!tools/ocr/win-ocr.ps1
+!tools/packaging/licenses/GPL-2.0.txt
+
+# Keep local state out even if misplaced inside an allowed source directory.
+**/node_modules
+**/target
+**/.env
+**/.env.*
+**/.npmrc
+**/.git
+**/*.log
+**/*.pem
+**/*.pfx
+**/*.p12
+**/*.key
+**/*.dkey
+**/*.iso
+**/*.ird
+**/KEYDB.cfg
+**/headless-settings.json*
+**/webui-settings.json*
+**/webui-model-keys

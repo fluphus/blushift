@@ -49,6 +49,13 @@ impl fmt::Debug for AssetSource {
 }
 
 impl AssetSource {
+    pub(super) fn gzip(&self, request_path: &str) -> Option<(&'static [u8], &'static str)> {
+        if !matches!(self, Self::Embedded) {
+            return None;
+        }
+        crate::embedded_dist::get_gzip(&normalize_asset_path(request_path)?)
+    }
+
     /// 读取一个资源：返回 `(bytes, mime)`；不存在/路径非法返回 `None`。
     pub fn get(&self, request_path: &str) -> Option<(Vec<u8>, String)> {
         let normalized = normalize_asset_path(request_path)?;

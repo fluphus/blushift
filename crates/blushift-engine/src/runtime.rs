@@ -326,8 +326,10 @@ impl EngineRuntime {
                     }
                 }
             }
-        })
-        .unwrap_or_else(|error| {
+        });
+        self.headless
+            .set_watcher_state(trigger_headless, watcher.is_ok());
+        let watcher = watcher.unwrap_or_else(|error| {
             let _ = writeln!(
                 io::stderr().lock(),
                 "启动插/弹盘 watcher 失败（disc://event 不可用）: {error}"

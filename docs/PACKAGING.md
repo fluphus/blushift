@@ -48,6 +48,8 @@ powershell -NoProfile -File tools/packaging/package-offline.ps1 `
 - The desktop app and CLI compile the [PS3 disc key snapshot](../crates/blushift-engine/data/PS3-DISC-KEYS.md) into the executable. The source archive must contain the same snapshot. No separate runtime file is required.
 - `-StageOnly` prepares the payload without building an installer. Protect the staged files just as you would the final package.
 
+The engine embeds the [offline disc catalog](DISC-GUIDE.md). Retain the complete root `NOTICE` in distributions. The source archive checks for the snapshot, its license, manifest, regeneration tools and the Docker deployment files. Verify the data locally with `python -B -m unittest discover -s tools/disc-catalog -v`.
+
 ## Generate corresponding source
 
 ```powershell

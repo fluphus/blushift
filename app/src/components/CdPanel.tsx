@@ -1,4 +1,6 @@
 import { tr } from "../i18n/text.ts";
+import { isStagedCapture } from "../lib/captureHistory";
+import { ExistingCaptureHint } from "./ExistingCaptureHint";
 import { uiLanguage } from "../i18n/locale.ts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { SearchBar } from "./SearchBar";
@@ -306,7 +308,8 @@ function CopyButton({ text, label }: { text: string; label: string }) {
  * - 事件监听在卸载时 unlisten；任务 id 过滤旧任务迟到事件。
  */
 export function CdPanel({ onGoToDeps, fixedDrive, mediaRevision, selfTestBusy }: CdPanelProps) {
-  const { can } = useHostCapabilities();
+  const { can, isWebUi } = useHostCapabilities();
+  const canRecordArchive = !isWebUi && can("archive_record");
   const canOpenOutputDir = can("open_output_dir");
   /**
    * WebUI 与桌面 GUI 共用本页，但能力注册表中以下命令仅桌面 GUI 可用：
@@ -774,6 +777,7 @@ export function CdPanel({ onGoToDeps, fixedDrive, mediaRevision, selfTestBusy }:
    */
   const recordCdRipToArchive = useCallback(
     async (jobId: string, driveForJob: string) => {
+      if (!canRecordArchive) return;
       if (typeof window !== "undefined" && !("__TAURI_INTERNALS__" in window)) return;
       // 多光驱时每个 CdPanel 实例都会收到全部事件：只让绑定该盘的实例落库一次。
       if (driveRef.current === "" || driveForJob !== driveRef.current) return;
@@ -784,6 +788,7 @@ export function CdPanel({ onGoToDeps, fixedDrive, mediaRevision, selfTestBusy }:
         const last = status.last.find((job) => job.jobId === jobId);
         if (last === undefined || !last.ok || last.result === null) return;
         const result = last.result;
+        if (isStagedCapture(result.outputDir)) return;
         const tocTracks = new Map(result.toc.tracks.map((track) => [track.number, track]));
         const outputs = result.outputs.map((output) => ({
           kind: output.kind,
@@ -841,16 +846,8 @@ export function CdPanel({ onGoToDeps, fixedDrive, mediaRevision, selfTestBusy }:
           verification: cdArchiveVerificationSummary(result),
           coverPath: null,
         };
-        const recorded = await archiveRecord(record);
+        await archiveRecord(record);
         notifyArchiveChanged();
-        if (recorded.addedCapture) {
-          toast.push({
-            source: "task",
-            kind: "success",
-            title: tr("已加入档案盒"),
-            message: `《${recorded.entry.display.title}》· CD FLAC`,
-          });
-        }
       } catch (error) {
         toast.pushError(
           tr("档案未记录"),
@@ -860,7 +857,7 @@ export function CdPanel({ onGoToDeps, fixedDrive, mediaRevision, selfTestBusy }:
         );
       }
     },
-    [toast],
+    [canRecordArchive, toast],
   );
 
   const handleCdEvent = useCallback(
@@ -2092,6 +2089,7 @@ export function CdPanel({ onGoToDeps, fixedDrive, mediaRevision, selfTestBusy }:
           <CdRipProgress job={cdJob} rate={cdRate} elapsed={globalTask?.rateStats.elapsedSeconds} />
         )}
         {checkJobError && <ErrorNote title={tr("无法刷新任务状态")} message={checkJobError} onDismiss={() => setCheckJobError(null)} />}
+        {probe && !running && !cdTerminal && !probeBusy && <ExistingCaptureHint query={{ kind: "cd", toc: probe.toc }} />}
         <div className="bs-command-row" hidden={running}>
           <input
             className="bs-text-input bs-output-input"

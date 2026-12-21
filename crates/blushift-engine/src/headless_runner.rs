@@ -1069,6 +1069,10 @@ fn once_execution_outcome(
         ("failed", Some("HEADLESS_ONCE_FAILED"))
     } else if cancelled.is_some() || interrupted {
         ("cancelled", Some("HEADLESS_ONCE_CANCELLED"))
+    } else if !progress.results.is_empty()
+        && progress.results.iter().all(|r| r.outcome == "skipped")
+    {
+        ("skipped", None)
     } else if !progress.results.is_empty() {
         ("completed", None)
     } else {
@@ -1215,29 +1219,6 @@ fn webui_settings_path(env: &ProbeEnv) -> PathBuf {
     }
 }
 
-fn token_hint(env: &ProbeEnv) -> (String, Option<String>) {
-    let path = webui_settings_path(env);
-    let token = std::fs::read(&path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .and_then(|value| {
-            value
-                .get("token")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        });
-    let preview = token.and_then(|token| {
-        if token.len() >= 8 && token.is_ascii() {
-            Some(format!("{}…{}", &token[..4], &token[token.len() - 4..]))
-        } else if token.is_empty() {
-            None
-        } else {
-            Some(token)
-        }
-    });
-    (path.display().to_string(), preview)
-}
-
 fn string_field(value: &Value, key: &str) -> Option<String> {
     value
         .get(key)
@@ -1247,7 +1228,9 @@ fn string_field(value: &Value, key: &str) -> Option<String> {
 }
 
 fn webui_report(status: &Value, options: &HeadlessRunOptions) -> WebUiReport {
-    let (token_path, token_hint) = token_hint(&ProbeEnv::from_process());
+    let token_path = webui_settings_path(&ProbeEnv::from_process())
+        .display()
+        .to_string();
     let lan_urls: Vec<String> = status
         .get("lanUrls")
         .and_then(Value::as_array)
@@ -1281,7 +1264,8 @@ fn webui_report(status: &Value, options: &HeadlessRunOptions) -> WebUiReport {
             .and_then(|port| u16::try_from(port).ok())
             .or(options.port_override),
         token_path,
-        token_hint,
+        // Retain the wire field for older clients without exposing token fragments in logs.
+        token_hint: None,
     }
 }
 
@@ -1315,14 +1299,6 @@ fn print_webui_report(report: &WebUiReport, logger: &RunLogger) {
         "  Bearer token 存储：{}（webui-settings.json；可复制到浏览器请求头）",
         report.token_path
     ));
-    match report.token_hint.as_deref() {
-        Some(hint) => logger.info(format!(
-            "  token 提示：{hint}（完整值见上面的 webui-settings.json；桌面设置卡也可复制）"
-        )),
-        None => logger.warn(
-            "  暂未读取到 token（首次 HTTP 请求/设置保存后会生成）；见 webui-settings.json",
-        ),
-    }
     if matches!(report.bind_mode.as_deref(), Some("lan") | Some("public")) {
         logger.warn(
             "  曝光提示：非 local 绑定会监听 0.0.0.0，请只在可信局域网/已配置反向代理或加密隧道时使用；token 仍为必需",
@@ -2303,12 +2279,15 @@ mod tests {
         );
         let success = result('G', "success", "完成", Some("fake-job-id"));
         let cancellation = result('H', "cancelled", "已取消", None);
+        let skipped = result('I', "skipped", "等待人工选片", None);
         for (results, started, code) in [
             (
                 vec![failure, success.clone()],
                 1,
                 Some("HEADLESS_ONCE_FAILED"),
             ),
+            (vec![skipped.clone()], 0, None),
+            (vec![skipped, success.clone()], 1, None),
             (vec![success], 1, None),
             (vec![cancellation], 0, Some("HEADLESS_ONCE_CANCELLED")),
         ] {
@@ -2348,6 +2327,12 @@ mod tests {
             assert_eq!(value["executesExternal"], started > 0);
             assert_eq!(value["error"]["code"], json!(code));
             assert_eq!(value["lastResult"]["outcome"], last.outcome);
+            if code.is_none() {
+                assert_eq!(
+                    value["phase"],
+                    if started == 0 { "skipped" } else { "completed" }
+                );
+            }
             if code == Some("HEADLESS_ONCE_FAILED") {
                 assert_eq!(value["phase"], "failed");
                 assert!(

@@ -60,7 +60,8 @@
   min-width: 0;
 }
 
-.mkv-split-title-select {
+.mkv-split-title-select,
+.mkv-split .chapter-timeline-source {
   display: inline-flex;
   flex-direction: column;
   gap: 6px;
@@ -73,6 +74,12 @@
   min-width: 220px;
   max-width: min(430px, 100%);
 }
+
+.mkv-split .chapter-timeline-source select { max-width: 100%; }
+.mkv-split[data-timeline="mkv"] .mkv-split-head-controls,
+.mkv-split[data-timeline="mkv"] .mkv-split-head-controls .btn { width: auto; }
+.mkv-split .mkv-split-guide { gap: 5px 9px; }
+.mkv-split-guide strong { color: var(--text); font-weight: 500; }
 
 .mkv-split-head-meta {
   display: flex;

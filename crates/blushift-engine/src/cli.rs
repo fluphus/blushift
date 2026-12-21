@@ -56,6 +56,9 @@ pub fn main_from_env(program_name: &str) -> i32 {
         .skip(1)
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
+    if args.first().is_some_and(|arg| arg == "split") {
+        headless_runner::install_signal_handlers();
+    }
     let outcome = run_with_stdin(program_name, args, &context, None);
     core_cli::print_outcome(&outcome)
 }
@@ -121,14 +124,21 @@ pub fn run_with_stdin<I: IntoIterator<Item = String>>(
         Some("cd") => run_cd(program_name, &args[1..], stdin),
         Some(group @ ("ps" | "ps3")) => playstation::run(program_name, group, &args[1..], stdin),
         Some("chapter") => run_chapter(program_name, args, context, stdin),
-        Some("split") => core_cli::split_with(&args[1..], context, stdin, |result| {
-            crate::capture_history::finish_split(
-                &result.job_id,
-                &result.source_mkv,
-                &result.output_dir,
-                &result.outputs,
-            );
-        }),
+        Some("split") => core_cli::split_with(
+            &args[1..],
+            context,
+            stdin,
+            headless_runner::stop_flag(),
+            crate::chapter_menu::tool_directory::verify_managed,
+            |result| {
+                crate::capture_history::finish_split(
+                    &result.job_id,
+                    &result.source_mkv,
+                    &result.output_dir,
+                    &result.outputs,
+                );
+            },
+        ),
         Some("config") if group_help_requested(&args[1..]) => {
             core_cli::run(&["config".to_string(), "--help".to_string()], context)
         }

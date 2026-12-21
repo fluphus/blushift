@@ -19,9 +19,11 @@ Some bonus discs include shorts. One *Fullmetal Alchemist: Brotherhood* bonus di
 
 An episode of *Bluey* can be just seven minutes long. If every title is shorter than ten minutes, the scanner looks for at least two episodes or shorts of different sizes, each at least two minutes long and 32 MiB. One shared trailer is insufficient. The same physical layout can also appear in different editions. Two *Doctor Who* collections label the same bonus footage differently. Conflicting catalog labels cannot break a tie between identical layouts.
 
-A split suggestion uses real chapter starts. It requires an evenly divisible chapter count and episode lengths within 15% of the mean. Check credits, recaps and bonus material. You can set boundaries manually. MKVToolNix can move a cut to a nearby keyframe. Writing names changes the selected MKV in place. Back it up first if needed.
+A split suggestion uses real chapter starts. It requires an evenly divisible chapter count and episode lengths within 15% of the mean. Check credits, recaps and bonus material. You can set boundaries manually. A cut between video keyframes moves to the next keyframe. Writing names changes the selected MKV in place. Back it up first if needed.
 
-Some versions of MKVToolNix refuse to split certain tracks, including our FLAC audio samples in versions 82, 92, 97 and 104. Blushift keeps the original file and every track intact. You can still edit chapter names and use chapter navigation in the full video.
+Blushift copies the video and keeps non-FLAC audio in its original codec. For embedded FLAC, it uses `mkvextract` and `flac` to cut each track at the sample nearest the actual video boundary. It preserves the initial delay and checks the lossless result after remuxing. If the FLAC timestamps jump or drift from the sample clock, the export stops to avoid losing sync. With audio alone it uses the requested times. This needs extra temporary space on the output volume. You can cancel before the files are published.
+
+If a line starts in one episode and ends in the next, each file gets the part visible during that episode. This works for SRT, ASS, SSA, WebVTT and Blu-ray PGS. For example, a caption from 1.850 to 2.250 seconds at a 2.002-second cut ends at 2.002 in the first file and runs from 0 to 0.248 in the next. Check other subtitle formats manually. See [required tools](DEPENDENCIES.md).
 
 ## What the match means
 

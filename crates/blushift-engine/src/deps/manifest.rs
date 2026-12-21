@@ -214,7 +214,9 @@ impl ComponentSpec {
 
     /// 安装器是否可以处理该组件（固定安装包及单文件下载）。
     pub fn is_installer_supported(&self) -> bool {
+        // Xiph 的托管包只有 Windows x64 版。Linux 通过 PATH 或显式路径使用系统 flac。
         self.acquisition.is_installer_supported()
+            && (self.id != FLAC_ID || cfg!(all(windows, target_arch = "x86_64")))
     }
 
     /// 该资产是否带完整校验信息（在线资产必须两项都有）。
@@ -791,7 +793,7 @@ fn mkvtoolnix_key() -> Option<&'static str> {
     }
 }
 
-/// 两个 CLI 共用一个按需安装的组件，按当前平台选择固定资产。
+/// mkvmerge、mkvpropedit 和 mkvextract 共用一个按需安装的组件，按当前平台选择固定资产。
 pub fn mkvtoolnix_spec() -> Option<ComponentSpec> {
     let key = mkvtoolnix_key()?;
     deps_lock()
@@ -870,7 +872,7 @@ pub const CYANRIP_ID: &str = "cyanrip";
 /// cyanrip 安装后的可执行文件名（下载资产名为 `cyanrip-win64.exe`，落盘统一为 `cyanrip.exe`）。
 pub const CYANRIP_EXE: &str = "cyanrip.exe";
 
-/// flac 组件 id（FLAC 编码器；CD 抓轨产物编码）。
+/// flac 组件 id（CD 编码和 MKV 内嵌 FLAC 无损分割）。
 pub const FLAC_ID: &str = "flac";
 /// `flac.exe`（GPL-2.0-or-later CLI）。
 pub const FLAC_EXE: &str = "flac.exe";
@@ -2342,9 +2344,24 @@ mod tests {
             let mut bad = component.clone();
             bad.urls[0].url = "https://mkvtoolnix.download.invalid/asset".into();
             assert!(validate_lock_component(key, &bad).is_err());
-            let mut bad = component.clone();
-            bad.pinned_binaries.remove(&component.required_files[1]);
-            assert!(validate_lock_component(key, &bad).is_err());
+            for tool in ["mkvmerge", "mkvpropedit", "mkvextract"] {
+                let (mapping, installed) = if key == MKVTOOLNIX_KEYS[0] {
+                    (
+                        format!("mkvtoolnix/{tool}.exe=>{tool}.exe"),
+                        vec![format!("{tool}.exe")],
+                    )
+                } else {
+                    let binary = format!("usr/bin/{tool}");
+                    (binary.clone(), vec![tool.to_owned(), binary])
+                };
+                assert!(component.files.contains(&mapping), "{key}: {mapping}");
+                for path in installed {
+                    assert!(component.required_files.contains(&path), "{key}: {path}");
+                    let mut bad = component.clone();
+                    assert!(bad.pinned_binaries.remove(&path).is_some());
+                    assert!(validate_lock_component(key, &bad).is_err());
+                }
+            }
         }
     }
 
@@ -2586,7 +2603,11 @@ mod tests {
             fixed_component(CYANRIP_ID).unwrap(),
             cd_component(FLAC_ID).unwrap(),
         ] {
-            assert!(spec.is_installer_supported(), "{}", spec.id);
+            assert_eq!(
+                spec.is_installer_supported(),
+                spec.id != FLAC_ID || cfg!(all(windows, target_arch = "x86_64")),
+                "{}", spec.id
+            );
             assert!(spec.has_checksum(), "{}", spec.id);
             assert!(!spec.source_urls.is_empty(), "{} 缺 sourceUrls", spec.id);
             assert!(

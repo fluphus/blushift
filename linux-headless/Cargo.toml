@@ -1,6 +1,6 @@
 [package]
 name = "blushift-linux-headless"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 rust-version = "1.91"
 description = "Blushift Linux headless server & unified CLI (zero GTK/WebKit/X11; full WebUI + Headless V2 + EAC/CTDB/RS + CLI via blushift-engine)"

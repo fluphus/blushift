@@ -42,7 +42,9 @@ ENV HOME=/config \
     LANG=C.UTF-8
 USER 10001:10001
 WORKDIR /output
-RUN blushift-linux-headless --version
+RUN blushift-linux-headless --version \
+    && mkvmerge --version && mkvextract --version && mkvpropedit --version \
+    && flac --version
 EXPOSE 17890/tcp
 ENTRYPOINT ["/usr/local/bin/blushift-linux-headless"]
 # Docker forwards to the container interface. Compose publishes only on host loopback.

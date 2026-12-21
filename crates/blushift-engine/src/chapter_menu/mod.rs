@@ -43,7 +43,7 @@ pub mod ocr;
 pub mod paddle_ocr;
 mod reading_order;
 pub mod split;
-mod tool_directory;
+pub(crate) mod tool_directory;
 pub mod vision;
 
 use std::path::PathBuf;
@@ -320,6 +320,11 @@ pub struct ChapterToolStatusDto {
     pub mkvmerge_source: Option<String>,
     /// mkvmerge 来源中文说明。
     pub mkvmerge_source_label: Option<String>,
+    /// Only required for cutting embedded FLAC, independent of chapter edits.
+    pub mkvextract_available: bool,
+    pub mkvextract_path: Option<String>,
+    pub flac_available: bool,
+    pub flac_path: Option<String>,
     /// MKVToolNix 安装提示 URL（仅文本，不发起网络请求）。
     pub download_url: &'static str,
     /// 可直接展示的中文状态/错误说明。
@@ -387,6 +392,8 @@ fn scan_dto(source: &str, mpls_id: Option<&str>) -> Result<ChapterScanDto, Strin
             })
             .collect(),
         embedded_names: Vec::new(),
+        flac_track_ids: None,
+        subtitle_track_ids: None,
         marks_total: playlist.marks.len(),
         marks_ignored: ignored,
         candidates: result
@@ -655,7 +662,7 @@ fn apply_dto(mkv_path: &str, chapters: &[ChapterInputDto]) -> Result<ChapterAppl
 // 保留给单测/兼容调用：生产 `chapter_tool_status` 必须分别从进程环境读取两个覆盖变量。
 #[allow(dead_code)]
 pub fn tool_status_with(env: &apply::MkvpropeditEnv) -> ChapterToolStatusDto {
-    let merge_env = split::MkvmergeEnv::from_propedit_env(env);
+    let merge_env = split::for_propedit(env);
     tool_status_with_envs(env, &merge_env)
 }
 
@@ -670,16 +677,22 @@ pub fn tool_status_with_envs(
 ) -> ChapterToolStatusDto {
     let propedit = apply::resolve_mkvpropedit(env);
     let mkvmerge = split::resolve_mkvmerge(merge_env);
+    let mkvextract_path = mkvmerge
+        .as_ref()
+        .ok()
+        .and_then(|location| blushift_core::chapter::split::mkvextract_for(&location.path))
+        .map(|path| path.display().to_string());
+    let flac_path = merge_env
+        .flac_path
+        .as_ref()
+        .map(|path| path.display().to_string());
     let (available, tool_path, tool_source, tool_source_label, mut message) = match &propedit {
         Ok(location) => (
             true,
             Some(location.path.display().to_string()),
             Some(location.source.as_str().to_string()),
             Some(location.source.label().to_string()),
-            format!(
-                "mkvpropedit 可用（来源：{}）；章节时间仍严格来自 MPLS",
-                location.source.label()
-            ),
+            format!("mkvpropedit 可用（来源：{}）", location.source.label()),
         ),
         Err(error) => (false, None, None, None, error.clone()),
     };
@@ -695,7 +708,7 @@ pub fn tool_status_with_envs(
         };
     match &mkvmerge {
         Ok(location) => message.push_str(&format!(
-            "；mkvmerge 可用（来源：{}）：支持无损按 MPLS 时间分割",
+            "；mkvmerge 可用（来源：{}）：可按章节无损分割",
             location.source.label()
         )),
         Err(error) => message.push_str(&format!("；{error}")),
@@ -720,6 +733,10 @@ pub fn tool_status_with_envs(
         mkvmerge_path,
         mkvmerge_source,
         mkvmerge_source_label,
+        mkvextract_available: mkvextract_path.is_some(),
+        mkvextract_path,
+        flac_available: flac_path.is_some(),
+        flac_path,
         download_url: apply::MKVTOOLNIX_DOWNLOAD_URL,
         message,
     }
@@ -1078,10 +1095,8 @@ fn mkv_split_lock() -> std::sync::MutexGuard<'static, Option<Arc<crate::deps::Ca
     }
 }
 
-/// 取消正在进行的 MKV 分割（命令层/退出清理共用；幂等）。
-///
-/// 返回 `true` = 已发出取消请求（mkvmerge 会被 kill，staging 清理后返回
-/// `[MKV_SPLIT_CANCELLED]`）；`false` = 当前没有正在运行的分割。
+/// 请求取消当前 MKV 分割。工作线程负责终止子进程并清理临时文件。
+/// 没有任务或已经请求取消时返回 `false`。
 pub(crate) fn cancel_active_mkv_split() -> bool {
     let state = mkv_split_lock();
     state
@@ -1089,22 +1104,16 @@ pub(crate) fn cancel_active_mkv_split() -> bool {
         .is_some_and(|running| running.cancel())
 }
 
-/// 应用退出清理：取消活动的 MKV 分割，避免关闭 Blushift 后 `mkvmerge` 残留。
-///
-/// 由宿主退出路径调用；幂等且不阻塞（进程退出还会关闭 Job 句柄，内核
-/// `KILL_ON_JOB_CLOSE` 兜底回收子进程）。
+/// 应用退出时发出取消请求，幂等且不阻塞退出线程。
 pub fn begin_shutdown_mkv_split() -> bool {
     cancel_active_mkv_split()
 }
 
-/// 按 MPLS 时间轴无损分割 MKV（`mkvmerge --split parts:`）。
+/// 按播放列表或 MKV 内嵌章节的时间范围拆分。共享引擎负责校验输入、
+/// 对齐视频关键帧、按需处理 FLAC 和字幕，并在发布文件前验证结果。
 ///
-/// - 输入校验（源/输出目录/文件名/范围顺序/覆盖冲突）全部先于进程启动；
-/// - 单任务互斥（重复调用返回 `[MKV_SPLIT_RUNNING]`）；取消走
-///   [`chapter_mkv_split_cancel`]（kill mkvmerge + 清理 staging）；
-/// - 进度事件 `mkvsplit://progress`（payload = [`split::MkvSplitProgressDto`]）；
-/// - 退出码 0/1 都算成功（1 = 有警告，见 `warnings`）。工具明确拒绝拆分轨道时
-///   返回 `[MKV_SPLIT_UNSUPPORTED_TRACK]`，其余失败返回 `[MKVMERGE_FAILED]`。
+/// 同时只允许一项任务。进度通过 `mkvsplit://progress` 发送
+/// [`split::MkvSplitProgressDto`]，可用 [`chapter_mkv_split_cancel`] 取消。
 pub fn chapter_mkv_split(
     runtime: &Arc<EngineRuntime>,
     request: split::MkvSplitRequestDto,

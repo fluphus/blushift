@@ -545,6 +545,7 @@ function AppShell() {
           {visited.has("deps") && (
             <div className="page-slot" hidden={active !== "deps"}>
               <DepsPanel
+                platform={info?.platform ?? null}
                 probe={probe}
                 probeAt={probeAt}
                 probeStale={probeStale}

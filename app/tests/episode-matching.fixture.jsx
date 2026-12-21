@@ -146,6 +146,8 @@ window.__TAURI_INTERNALS__ = {
       case "chapter_tool_status": return {
         available: toolsReady, mkvmergeAvailable: toolsReady, configuredDirectory: custom, downloadUrl: "",
         toolPath: "mkvpropedit", mkvmergePath: "mkvmerge", message: "",
+        mkvextractAvailable: toolsReady, mkvextractPath: "D:/Tools/mkvextract.exe",
+        flacAvailable: true, flacPath: "D:/Audio/flac.exe",
       };
       case "deps_status": return { components: [{ id: "mkvtoolnix", installable: true, sizeBytes: 31729854 }] };
       case "deps_install": toolsReady = true; return { message: "完成" };
@@ -444,6 +446,9 @@ async function verify() {
   check(!one(".chapter-ocr-row-panel:not([hidden]) " + useCorrected), "同一片盘另一文件不能收到当前校对稿");
   check(!events("chapter_mkv_split").length && !events("chapter_apply").length, "曲目预览不可拆集或写盘");
   await click(".bs-secondary button", "运行环境");
+  const tools = one(".deps-ext-item");
+  check(tools.textContent.includes("D:/Tools/mkvextract.exe") && tools.textContent.includes("D:/Audio/flac.exe"),
+    "运行环境应显示实际使用的 mkvextract 和 flac 路径");
   await click(".deps-ext-item .mkv-tool-setup button", "选择已有目录");
   check(events("chapter_set_tool_directory").length === 1 && !!custom, "已有工具目录未保存");
   await click(".deps-ext-item .mkv-tool-setup button", "恢复自动查找");

@@ -82,7 +82,8 @@ import { EpisodeLookup } from "./EpisodeLookup";
 import { SplitEpisodeMetadata } from "./DiscMetadata";
 import { splitEpisodeTargets } from "../lib/episodeMetadata";
 import type { EpisodeCatalog } from "../lib/episodeMetadata";
-import { MkvToolSetup, useMkvTools } from "./MkvToolSetup";
+import { MkvToolSetup, refreshToolStatus, useMkvTools } from "./MkvToolSetup";
+import { MKV_SERVER_TOOL_HINTS, missingMkvTools, mkvToolSourceLabel } from "../lib/mkvTools";
 import { MakemkvCopyButton } from "./makemkv/MakemkvCopyButton";
 import { ExternalPlayActions } from "./ExternalPlayActions";
 import "./MkvSplitCard.css";
@@ -134,12 +135,25 @@ const BGM_ONLINE_LANG_OPTIONS: ReadonlyArray<{
 
 const PROGRESS_PHASE_LABELS: Readonly<Record<string, string>> = labels({
   preparing: "准备",
+  analyzing: "分析轨道与切点",
+  extracting: "提取 FLAC 音轨",
   splitting: "分割中",
+  audio: "无损重编码 FLAC",
+  subtitles: "调整字幕时间",
+  remuxing: "重新封装 MKV",
+  verifying: "校验输出文件",
   finalizing: "收尾",
   done: "完成",
   cancelled: "已取消",
   error: "失败",
 });
+
+const TOOL_ERRORS: Readonly<Record<string, "mkvmergeAvailable" | "mkvextractAvailable" | "flacAvailable">> = {
+  MKVTOOLNIX_DAMAGED: "mkvmergeAvailable",
+  MKVMERGE_NOT_FOUND: "mkvmergeAvailable",
+  MKVEXTRACT_NOT_FOUND: "mkvextractAvailable",
+  FLAC_NOT_FOUND: "flacAvailable",
+};
 
 interface SegmentPatch {
   included?: boolean;
@@ -254,7 +268,7 @@ function directPlaylistOptionLabel(candidate: ChapterPlaylistCandidateDto): stri
  * 时间永远来自只读 `chapter_scan`（MPLS PlayListMark / PlayItem 或 MKV 内嵌章节）：
  * - 多 m2ts Play-All 盘 → PlayItem 模式（短片段默认跳过，可勾选恢复/与上段合并）；
  * - 单 m2ts 多集动画盘 → 章节模式（推荐节奏 + 手动 ✂ 切点）；
- * - 导出走 `chapter_mkv_split`（mkvmerge 无损封装，保留全部音轨/字幕/章节）。
+ * - 导出走 `chapter_mkv_split`，由后端按实际视频切点处理内嵌 FLAC 和跨集字幕。
  *
  * 所有计划/命名/校验都是 `lib/mkvSplit.ts` 纯函数；本组件只管理会话与展示。
  */
@@ -276,7 +290,10 @@ export function MkvSplitCard({
   keywordPrefill = null,
   onClose,
 }: MkvSplitCardProps) {
-  const { can, isWebUi } = useHostCapabilities();
+  const { can, isWebUi, features } = useHostCapabilities();
+  const exportAllowed = features.mkvSplit !== false && can("chapter_mkv_split");
+  const flacSupported = exportAllowed && features.mkvSplitFlac !== false;
+  const subtitlesSupported = exportAllowed && features.mkvSplitSubtitles !== false;
   const canOpenOutputDir = can("open_output_dir");
   const idBase = useId();
   const targetTitleSelectId = `${idBase}-target-title`;
@@ -341,6 +358,7 @@ export function MkvSplitCard({
   const [fullNameEditors, setFullNameEditors] = useState<Record<string, boolean>>({});
 
   const { toolStatus, toolStatusBusy, toolStatusError } = useMkvTools();
+  const [helperSetupOpen, setHelperSetupOpen] = useState<boolean | null>(null);
   const [pickBusy, setPickBusy] = useState(false);
   const [pickerError, setPickerError] = useState<string | null>(null);
 
@@ -487,13 +505,34 @@ export function MkvSplitCard({
     [uiLanguage(), outputDir, outputs, scan?.totalDurationNs, sourceMkv],
   );
 
-  const mkvmergeMissing = toolStatus?.mkvmergeAvailable === false;
+  const { needMerge: mkvmergeMissing, needExtract, needFlac } = missingMkvTools(toolStatus, "split");
   const mkvmergePath = toolStatus?.mkvmergePath?.trim() ?? "";
-  const mkvmergeSourceLabel = toolStatus?.mkvmergeSourceLabel?.trim() ?? "";
+  const mkvmergeSourceLabel = mkvToolSourceLabel(toolStatus?.mkvmergeSource, toolStatus?.mkvmergeSourceLabel);
   const mkvmergeReady = toolStatus?.mkvmergeAvailable === true;
+  const splitCode = splitError && mkvSplitErrorCode(splitError);
+  const helperFailed = splitCode === "MKVEXTRACT_NOT_FOUND" || splitCode === "FLAC_NOT_FOUND";
+  // 仅使用已核对过的当前 MKV。MPLS、旧宿主或缺少轨道表时，保持工具提示可选。
+  const media = embedded && scan?.timestampSource === "mkv" && scan.source === sourceMkv.trim() ? scan : null;
+  const hasFlac = (media?.flacTrackIds?.length ?? 0) > 0;
+  const showFlac = flacSupported && (media?.flacTrackIds?.length !== 0 || helperFailed);
+  const showSubtitles = subtitlesSupported && media?.subtitleTrackIds?.length !== 0;
+  const missingHelpers = showFlac && [needExtract && "mkvextract", needFlac && "flac"].filter(Boolean).join(" + ");
+  const helperNotice = missingHelpers && (hasFlac || helperFailed
+    ? tr("拆分这个文件的 FLAC 音轨还需要 {0}。", missingHelpers)
+    : tr("拆分含 FLAC 音轨的 MKV 还需 {0}，其他文件可直接拆分。", missingHelpers));
+  const showHelperSetup = helperSetupOpen ?? hasFlac;
+  const lastTools = useRef(toolStatus);
+  useEffect(() => {
+    const previous = lastTools.current;
+    lastTools.current = toolStatus;
+    const key = splitCode && TOOL_ERRORS[splitCode];
+    // 只清除已确认修复的工具错误，保留其他失败详情和现有拆分计划。
+    if (key && previous?.[key] === false && toolStatus?.[key] === true) setSplitError(null);
+  }, [splitCode, toolStatus]);
 
   // 尚未设置切点是正常的编辑状态。引导下一步，避免把初始计划当成报错。
-  const setupHint = !sourceMkv.trim() ? tr("请选择要拆分的 MKV 文件")
+  const setupHint = !exportAllowed ? tr("当前仅可预览拆分计划，无法导出文件。")
+    : !sourceMkv.trim() ? tr("请选择要拆分的 MKV 文件")
     : scanBusy ? tr("正在读取时间轴…")
     : needsPlaylist ? tr("请选择与文件对应的播放列表")
     : needsTitleConfirm ? tr("请选择与文件对应的目标标题")
@@ -511,7 +550,8 @@ export function MkvSplitCard({
     : splitActive ? tr("正在拆分…")
     : setupHint ? setupHint
     : toolStatusBusy ? tr("正在准备 MKVToolNix")
-    : !mkvmergeReady ? tr("请安装 MKVToolNix 或选择已有目录")
+    : !mkvmergeReady ? isWebUi ? MKV_SERVER_TOOL_HINTS.MKVMERGE_NOT_FOUND : tr("请安装 MKVToolNix 或选择已有目录")
+    : hasFlac && helperNotice ? helperNotice
     : validation.errors[0] ?? null;
   const canSplit = validation.valid && splitBlockReason === null;
   const actionDisabled = busy || splitActive;
@@ -543,6 +583,7 @@ export function MkvSplitCard({
     setFullNameEditors({});
     setSplitResult(null);
     setSplitError(null);
+    setHelperSetupOpen(null);
     setProgress(null);
     setCancelNotice(null);
     setCancelRequested(false);
@@ -608,11 +649,11 @@ export function MkvSplitCard({
       if (!mountedRef.current || request !== scanRequestRef.current) return;
       const raw = toErrorMessage(error);
       setScanError(raw);
-      if (!auto) onNotify?.("error", tr("读取时间轴失败"), describeChapterScanError(raw, embedded) ?? raw);
+      if (!auto) onNotify?.("error", tr("读取时间轴失败"), describeChapterScanError(raw, embedded, isWebUi) ?? raw);
     } finally {
       if (mountedRef.current && request === scanRequestRef.current) setScanBusy(false);
     }
-  }, [busy, directMode, effectiveTitle, embedded, onNotify, resetPlanState, scan, scanKey,
+  }, [busy, directMode, effectiveTitle, embedded, isWebUi, onNotify, resetPlanState, scan, scanKey,
     selectedDirectPlaylistId, source, sourceReason, splitActive]);
 
   const handleTitleChange = (value: string) => {
@@ -1021,12 +1062,17 @@ export function MkvSplitCard({
     } catch (error) {
       if (!mountedRef.current || generation !== scanRequestRef.current) return;
       const raw = toErrorMessage(error);
-      if (mkvSplitErrorCode(raw) === "MKV_SPLIT_CANCELLED") {
+      const code = mkvSplitErrorCode(raw);
+      if (code === "MKV_SPLIT_CANCELLED") {
         setCancelNotice(describeMkvSplitError(raw) ?? raw);
         onNotify?.("warn", tr("已取消 MKV 分割"), tr("未完成的临时文件已清理。"));
       } else {
         setSplitError(raw);
-        onNotify?.("error", tr("MKV 无损分割失败"), describeMkvSplitError(raw) ?? raw);
+        if (code && TOOL_ERRORS[code]) {
+          if (TOOL_ERRORS[code] !== "mkvmergeAvailable") setHelperSetupOpen(true);
+          void refreshToolStatus();
+        }
+        onNotify?.("error", tr("MKV 无损分割失败"), describeMkvSplitError(raw, isWebUi) ?? raw);
       }
     } finally {
       splitActiveRef.current = false;
@@ -1034,6 +1080,7 @@ export function MkvSplitCard({
     }
   }, [
     canSplit,
+    isWebUi,
     onNotify,
     outputDir,
     outputs,
@@ -1088,6 +1135,11 @@ export function MkvSplitCard({
 
   /* ─── 展示派生 ───────────────────────────────────────────────────────── */
   const progressPercent = clampPercent(progress?.percent ?? 0);
+  const { flacTrackCount = 0, subtitleTrackCount = 0 } = splitResult ?? {};
+  const rebuiltTracks = [
+    flacTrackCount > 0 && tr("已无损重编码 {0} 条 FLAC 音轨", flacTrackCount),
+    subtitleTrackCount > 0 && tr("已重建 {0} 条字幕轨", subtitleTrackCount),
+  ].filter(Boolean).join(" · ");
   const firstGeneratedName = outputs[0]?.fileName ?? "";
   const scanSummary =
     scan === null
@@ -1310,6 +1362,13 @@ export function MkvSplitCard({
           </span>
         )}
         {toolStatusBusy && <span className="mkv-split-meta-text">{tr("检测 mkvmerge…")}</span>}
+        {mkvmergeReady && helperNotice && (!helperFailed || isWebUi) && !toolStatusError && (
+          <details className="mkv-split-helpers" open={showHelperSetup}
+            onToggle={(event) => setHelperSetupOpen(event.currentTarget.open)}>
+            <summary>{helperNotice}</summary>
+            {showHelperSetup && <MkvToolSetup purpose="split" disabled={actionDisabled} />}
+          </details>
+        )}
       </div>
 
       {sourceReason !== null && (
@@ -1330,20 +1389,21 @@ export function MkvSplitCard({
         </div>
       )}
 
-      {mkvmergeMissing && (
+      {exportAllowed && mkvmergeMissing && (
         <div className="mkv-split-banner is-warn" role="status">
           <div className="mkv-split-banner-copy">
             <strong>{tr("无损拆分需要 MKVToolNix")}</strong>
             <span>{tr("安装后可直接使用当前拆分计划。")}</span>
           </div>
-          <MkvToolSetup />
+          <MkvToolSetup purpose="split" disabled={actionDisabled} />
         </div>
       )}
 
-      {toolStatusError !== null && (
+      {exportAllowed && toolStatusError !== null && (
         <>
-          {renderRawError(tr("检测 mkvmerge 失败"), toolStatusError, tr("可在运行环境中选择已有目录。"))}
-          {!mkvmergeMissing && <MkvToolSetup />}
+          {renderRawError(tr("检测 mkvmerge 失败"), toolStatusError, isWebUi
+            ? tr("请检查服务器上的 MKVToolNix。") : tr("可在运行环境中选择已有目录。"))}
+          {!mkvmergeMissing && <MkvToolSetup purpose="split" disabled={actionDisabled} />}
         </>
       )}
 
@@ -1354,7 +1414,7 @@ export function MkvSplitCard({
         renderRawError(
           tr("读取时间轴失败"),
           scanError,
-          describeChapterScanError(scanError, embedded) ?? tr("请确认来源仍可访问。"),
+          describeChapterScanError(scanError, embedded, isWebUi) ?? tr("请确认来源仍可访问。"),
         )}
 
       {scanBusy && (
@@ -1879,7 +1939,11 @@ export function MkvSplitCard({
       <div className="mkv-split-table-shell">
         <div className="mkv-split-table-head">
           <strong>{tr("输出计划")}</strong>
-          <span className="mkv-split-note">{tr("无损拆分对齐视频关键帧，实际切点可能延后。")}</span>
+          <span className="mkv-split-note">{tr("视频按关键帧拆分，实际切点可能延后。")}</span>
+          {(showFlac || showSubtitles) && <span className="mkv-split-note">
+            {showFlac && tr("仅内嵌 FLAC 按实际视频切点无损重编码，其他音视频轨道直接复用。")}{" "}
+            {showSubtitles && tr("跨集字幕按切点裁剪，在下一集接续。")}
+          </span>}
         </div>
         {segments.length === 0 ? (
           <p className="mkv-split-empty-note">
@@ -2103,8 +2167,10 @@ export function MkvSplitCard({
         renderRawError(
           tr("MKV 无损分割失败"),
           splitError,
-          describeMkvSplitError(splitError),
+          describeMkvSplitError(splitError, isWebUi),
         )}
+      {helperFailed && mkvmergeReady && missingHelpers && !toolStatusError && !isWebUi &&
+        <MkvToolSetup purpose="split" disabled={actionDisabled} />}
 
       {splitResult !== null && (
         <section className="mkv-split-result" aria-live="polite">
@@ -2115,6 +2181,7 @@ export function MkvSplitCard({
               </span>
               <div>
                 <strong>{tr("已导出 {0} 个无损 MKV", splitResult.outputs.length)}</strong>
+                {rebuiltTracks && <span className="mkv-split-note">{rebuiltTracks}</span>}
                 <span className="mkv-split-result-sub">
                   {tr("耗时 {0} · {1}", formatElapsed(splitResult.elapsedMs), splitResult.outputDir)}
                 </span>
@@ -2174,11 +2241,11 @@ export function MkvSplitCard({
 
           {splitResult.warnings.length > 0 && (
             <details className="mkv-split-warnings">
-              <summary>{tr("mkvmerge 警告（{0}）", splitResult.warnings.length)}</summary>
+              <summary>{tr("拆分警告（{0}）", splitResult.warnings.length)}</summary>
               <div className="mkv-split-warn-copy">
                 <MakemkvCopyButton
                   text={splitResult.warnings.join("\n")}
-                  label={tr("mkvmerge 警告")}
+                  label={tr("拆分警告")}
                 />
               </div>
               <ul>
@@ -2197,9 +2264,9 @@ export function MkvSplitCard({
               <MakemkvCopyButton text={splitResult.partsSpec} label={tr("parts 规格")} />
             </div>
             <div className="mkv-split-diag-row">
-              <span>tool</span>
+              <span>mkvmerge</span>
               <span className="mono">{splitResult.toolPath}</span>
-              <span className="mkv-split-note">{splitResult.toolSource}</span>
+              <span className="mkv-split-note">{mkvToolSourceLabel(splitResult.toolSource)}</span>
             </div>
           </details>
         </section>
@@ -2264,7 +2331,7 @@ export function MkvSplitCard({
                     type="button"
                     className="btn small danger"
                     onClick={() => void handleCancelSplit()}
-                    disabled={cancelBusy || cancelRequested}
+                    disabled={!can("chapter_mkv_split_cancel") || cancelBusy || cancelRequested}
                   >
                     {cancelRequested ? tr("正在取消…") : cancelBusy ? tr("请求中…") : tr("取消分割")}
                   </button>

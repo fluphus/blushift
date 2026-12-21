@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { ReactNode } from "react";
 import { PROBE_STATE_LABELS, formatTime } from "../lib/format";
 import { MkvToolSetup, useMkvTools, refreshToolStatus } from "./MkvToolSetup";
+import { mkvToolSourceLabel, supportsFlacPackage } from "../lib/mkvTools";
 import { useHostCapabilities } from "../lib/hostCapabilities";
 import {
   chapterErrorCode,
@@ -61,6 +62,7 @@ import { useToast } from "./Toast";
 import type { KeydbAction } from "./KeydbSection";
 
 export interface DepsPanelProps {
+  platform: string | null;
   probe: ProbeRow[] | null;
   probeAt: Date | null;
   probeStale: boolean;
@@ -178,7 +180,7 @@ function DepsCardFrame({ card, expanded, onToggle, children }: DepsCardFrameProp
  *   `probe_environment`；
  * - 原有只读探测/路径解析区块保留在向导下方（诊断细节）。
  */
-export function DepsPanel({ probe, probeAt, probeStale, busy, onRefresh }: DepsPanelProps) {
+export function DepsPanel({ platform, probe, probeAt, probeStale, busy, onRefresh }: DepsPanelProps) {
   const toast = useToast();
   const { features } = useHostCapabilities();
   const canMutate = features.depsInstall;
@@ -191,7 +193,9 @@ export function DepsPanel({ probe, probeAt, probeStale, busy, onRefresh }: DepsP
   const resolveBusyRef = useRef(false);
 
   // ─── 章节命名扩展（可选）：只读状态 + 用户显式下载 ─────────────────────
-  const { toolStatus: chapterTool, toolStatusBusy: chapterToolBusy, toolStatusError: chapterToolError, installations } = useMkvTools();
+  const { toolStatus: chapterTool, toolStatusBusy: chapterToolBusy, toolStatusError: chapterToolError,
+    action: toolAction, installations } = useMkvTools();
+  const installingTool = toolAction === "mkvtoolnix" || toolAction === "flac";
   const [paddleStatus, setPaddleStatus] = useState<PaddleOcrStatusDto | null>(null);
   const [paddleStatusBusy, setPaddleStatusBusy] = useState(false);
   const [paddleStatusError, setPaddleStatusError] = useState<string | null>(null);
@@ -513,6 +517,7 @@ export function DepsPanel({ probe, probeAt, probeStale, busy, onRefresh }: DepsP
       // 安装/部署会改变依赖可用性：刷新安装状态、路径解析与 probe_environment（均只读）。
       void loadStatus();
       void loadResolve();
+      if (finished.componentId === "flac") void refreshToolStatus();
       onRefresh();
     },
     [clearProgress, loadResolve, loadStatus, onRefresh, toast],
@@ -763,9 +768,19 @@ export function DepsPanel({ probe, probeAt, probeStale, busy, onRefresh }: DepsP
     ],
   );
 
-  // MKVToolNix 同时支持复用系统工具。在可选扩展中只显示实际生效的那一项。
-  const cards = useMemo(() => buildWizardCards(status, probe).filter((card) => cardId(card) !== "mkvtoolnix"), [uiLanguage(), status, probe]);
-  const mkvPackage = status?.components.find((item) => item.id === "mkvtoolnix") ?? null;
+  // MKVToolNix 在可选扩展中显示。非 Windows 宿主只显示实际检测到的 flac 状态。
+  const flacPackage = supportsFlacPackage(platform);
+  const cards = useMemo(() => buildWizardCards(status, probe).filter((card) =>
+    cardId(card) !== "mkvtoolnix" && (cardId(card) !== "flac" || flacPackage)),
+  [uiLanguage(), status, probe, flacPackage]);
+  const chapterTools = chapterTool && [
+    { id: "mkvpropedit", ready: chapterTool.available, path: chapterTool.toolPath,
+      source: mkvToolSourceLabel(chapterTool.toolSource, chapterTool.toolSourceLabel) },
+    { id: "mkvmerge", ready: chapterTool.mkvmergeAvailable, path: chapterTool.mkvmergePath,
+      source: mkvToolSourceLabel(chapterTool.mkvmergeSource, chapterTool.mkvmergeSourceLabel) },
+    { id: "mkvextract", ready: chapterTool.mkvextractAvailable, path: chapterTool.mkvextractPath, optional: true },
+    { id: "flac", ready: chapterTool.flacAvailable, path: chapterTool.flacPath, optional: true },
+  ];
   const summary = useMemo(() => summarizeWizard(cards), [uiLanguage(), cards]);
   const deployAvailability = useMemo(() => libmmbdDeployAvailability(cards), [uiLanguage(), cards]);
   const readyPercent = wizardPercent(summary);
@@ -881,7 +896,7 @@ export function DepsPanel({ probe, probeAt, probeStale, busy, onRefresh }: DepsP
                   <DepsWizardCard
                     card={card}
                     progress={progress[id] ?? null}
-                    busy={operation !== null || updatesBusy || keydbAction !== null}
+                    busy={operation !== null || installingTool || updatesBusy || keydbAction !== null}
                     active={
                       operation !== null && operation.componentId === id ? operation.kind : null
                     }
@@ -925,7 +940,8 @@ export function DepsPanel({ probe, probeAt, probeStale, busy, onRefresh }: DepsP
         {canMutate && (
           <DepsUpdatesSection
             status={status}
-            busy={busy || operation !== null}
+            flacPackage={flacPackage}
+            busy={busy || operation !== null || installingTool}
             onBusyChange={setUpdatesBusy}
             onRefresh={refreshAll}
           />
@@ -938,85 +954,32 @@ export function DepsPanel({ probe, probeAt, probeStale, busy, onRefresh }: DepsP
           <div className="deps-ext-grid">
             <div className="deps-ext-item">
               <div className="deps-ext-head">
-                <h3 className="deps-ext-title">
-                  MKVToolNix (<code className="mono">mkvpropedit</code> /{" "}
-                  <code className="mono">mkvmerge</code>)
-                </h3>
-                <div className="deps-ext-meta">
-                  {chapterTool === null ? (
-                    <span className="badge neutral">
-                      {chapterToolBusy ? tr("检测中…") : tr("未检测")}
-                    </span>
-                  ) : (
-                    <>
-                      <span className={`badge ${chapterTool.available ? "ok" : "warn"}`}>
-                        <code className="mono">mkvpropedit</code> · {chapterTool.available ? tr("已就绪") : tr("缺失")}
-                      </span>
-                      <span
-                        className={`badge ${
-                          chapterTool.mkvmergeAvailable === true ? "ok" : "warn"
-                        }`}
-                      >
-                        <code className="mono">mkvmerge</code> · {chapterTool.mkvmergeAvailable === true ? tr("已就绪") : tr("缺失")}
-                      </span>
-                    </>
-                  )}
-                  {chapterToolBusy && chapterTool !== null && (
-                    <span className="badge neutral">{tr("检测中…")}</span>
-                  )}
-                </div>
+                <h3 className="deps-ext-title">{tr("MKV 章节与拆分")}</h3>
+                {(chapterToolBusy || !chapterTool) &&
+                  <span className="badge neutral">{chapterToolBusy ? tr("检测中…") : tr("未检测")}</span>}
               </div>
               <p className="deps-ext-desc">
-                {tr("用于「章节命名」写回 MKV，或按 MPLS 无损拆分动画 BD 合集。")}
+                {tr("MKVToolNix 用 mkvpropedit 写入章节，用 mkvmerge 拆分文件。仅拆分含 FLAC 音轨的 MKV 时，还需与 mkvmerge 同目录的 mkvextract 和独立的 flac。")}
               </p>
-              {chapterTool !== null &&
-                (chapterTool.available || chapterTool.mkvmergeAvailable === true) && (
-                  <div className="deps-ext-meta">
-                    {chapterTool.available && (
-                      <>
-                        <span className="badge neutral">
-                          mkvpropedit
-                          {(chapterTool.toolSourceLabel ?? chapterTool.toolSource ?? "") !== ""
-                            ? ` · ${chapterTool.toolSourceLabel ?? chapterTool.toolSource}`
-                            : ""}
-                        </span>
-                        <span
-                          className="mono deps-ext-path"
-                          title={chapterTool.toolPath ?? undefined}
-                        >
-                          {chapterTool.toolPath ?? tr("路径未知")}
-                        </span>
-                      </>
-                    )}
-                    {chapterTool.mkvmergeAvailable === true && (
-                      <>
-                        <span className="badge neutral">
-                          mkvmerge
-                          {(
-                            chapterTool.mkvmergeSourceLabel ??
-                            chapterTool.mkvmergeSource ??
-                            ""
-                          ) !== ""
-                            ? ` · ${chapterTool.mkvmergeSourceLabel ?? chapterTool.mkvmergeSource}`
-                            : ""}
-                        </span>
-                        <span
-                          className="mono deps-ext-path"
-                          title={chapterTool.mkvmergePath ?? undefined}
-                        >
-                          {chapterTool.mkvmergePath ?? tr("路径未知")}
-                        </span>
-                      </>
-                    )}
-                  </div>
-                )}
+              {chapterTools?.map(({ id, ready, path, source, optional }) => ready != null && (
+                <div key={id} className="deps-ext-meta">
+                  <span className={`badge ${ready ? "ok" : optional ? "neutral" : "warn"}`}>
+                    <code className="mono">{id}</code> · {ready ? tr("已就绪") : tr("缺失")}
+                  </span>
+                  {ready && source && <span className="muted">{source}</span>}
+                  {ready && <span className="mono deps-ext-path" title={path ?? undefined}>
+                    {path ?? tr("路径未知")}
+                  </span>}
+                </div>
+              ))}
               {chapterTool?.configuredDirectory && (
                 <p className="deps-ext-desc">{tr("指定目录")} <span className="mono">{chapterTool.configuredDirectory}</span>
                   {![chapterTool.toolSource, chapterTool.mkvmergeSource].includes("configured_directory") &&
                     <span> {tr("· 当前未使用此目录，实际来源见上方")}</span>}
                 </p>
               )}
-              <MkvToolSetup component={mkvPackage} disabled={!!operation || updatesBusy || keydbAction !== null} />
+              <MkvToolSetup purpose="environment" components={status?.components ?? null} flacPackage={flacPackage}
+                disabled={!!operation || updatesBusy || keydbAction !== null} />
               {chapterToolError && <span className="hint-line" role="alert">{chapterToolError}</span>}
             </div>
 

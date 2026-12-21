@@ -17,16 +17,19 @@ const MAX_TOTAL: u64 = 384 << 20;
 const MAX_ENTRIES: usize = 2048;
 
 #[cfg(windows)]
-const EXECUTABLES: &[&str] = &["mkvmerge.exe", "mkvpropedit.exe"];
+const EXECUTABLES: &[&str] = &["mkvmerge.exe", "mkvpropedit.exe", "mkvextract.exe"];
 #[cfg(not(windows))]
 const EXECUTABLES: &[&str] = &[
     "mkvmerge",
     "mkvpropedit",
+    "mkvextract",
     "usr/bin/mkvmerge",
     "usr/bin/mkvpropedit",
+    "usr/bin/mkvextract",
 ];
 
 /// 复用同一校验判断 staging、用户安装目录与便携副本。Linux 的启动脚本和库同样受保护。
+/// 同一官方包也可能只装过两个工具，不能仅凭版本和整包摘要判定已安装。
 pub(crate) fn verify(dir: &Path, spec: &ComponentSpec) -> Result<(), DownloadError> {
     let invalid = |path: &Path| DownloadError::Io {
         path: path.into(),
@@ -191,7 +194,7 @@ const LAUNCHER: &str = r#"#!/bin/sh
 set -eu
 root=${0%/*}
 tool=${0##*/}
-case "$tool" in mkvmerge|mkvpropedit) ;; *) exit 126 ;; esac
+case "$tool" in mkvmerge|mkvpropedit|mkvextract) ;; *) exit 126 ;; esac
 exec /lib64/ld-linux-x86-64.so.2 --inhibit-rpath '' --library-path '$ORIGIN/../lib' "$root/usr/bin/$tool" "$@"
 "#;
 
@@ -259,6 +262,7 @@ fn unpack(
         ("COPYING.txt", GPL),
         ("mkvmerge", LAUNCHER.as_bytes()),
         ("mkvpropedit", LAUNCHER.as_bytes()),
+        ("mkvextract", LAUNCHER.as_bytes()),
     ] {
         let size = bytes.len() as u64;
         archive::write_entry(root, name, &mut bytes, size, cancel)?;

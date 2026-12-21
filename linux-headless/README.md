@@ -183,6 +183,14 @@ Chapter numbers start at one. Times come from the file. A null `split.plan`
 means you need a split directory or explicit cuts. Inspect the plan and run
 `split` again without `--dry-run` to export the files.
 
+For a split with embedded FLAC, install `mkvtoolnix` and `flac` on the server. Run
+`tools --json` to check discovery. If needed, pass `--mkvmerge /path/to/mkvmerge`
+and `--flac /path/to/flac` to `split`. The extractor must be next to `mkvmerge`.
+The preview lists `requiredTools`, `missingTools`, `flacTrackIds` and `subtitleTrackIds`.
+It does not run any tools. When the actual video cut differs from the requested
+time, Blushift uses the video boundary for audio samples and subtitle timing.
+See [MKV splitting](../docs/COMMAND-CONTRACT.md#splitting-an-mkv).
+
 ### Episode lookup and corrections
 
 The three lookup commands contact the selected provider. Matching runs locally. Use `episodes search`

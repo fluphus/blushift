@@ -18,6 +18,8 @@ import time
 import wave
 import zlib
 
+import split_media
+
 
 def tool(name):
     path = shutil.which(name)
@@ -307,42 +309,138 @@ def server(root, data, check):
     return token
 
 
-def check_flac_split(root, plan, ipc):
-    # Ask the installed tool directly. Do not assume all future versions will
-    # have the same track limitations as MKVToolNix 92 and 97.
-    subprocess.run([tool("flac"), "--silent", "tone.wav"], check=True, timeout=20)
-    source = root / "audio.mkv"
-    subprocess.run([tool("mkvmerge"), "-q", "-o", source, "tone.flac"], check=True, timeout=20)
-    probe = subprocess.run(
-        [tool("mkvmerge"), "-q", "-o", "probe.mkv", "--split",
-         "parts:00:00:00-00:00:03.800,00:00:03.800-", source],
-        text=True, capture_output=True, timeout=20, env={**os.environ, "LC_ALL": "C.UTF-8"},
-    )
-    target = root / "audio-out"
-    request_plan = {**plan, "sourceMkv": str(source), "outputDir": str(target)}
-    before = source.read_bytes(), cli("history")["records"]
-    if probe.returncode in (0, 1):
-        result = ipc("chapter_mkv_split", request=request_plan)
-        assert len(result["outputs"]) == 2 and source.read_bytes() == before[0]
-        for item in result["outputs"]:
-            tracks = json.loads(subprocess.check_output([tool("mkvmerge"), "-J", item["path"]]))["tracks"]
-            assert tracks[0]["properties"]["codec_id"] == "A_FLAC"
-        ipc("capture_history_forget", jobId=result["jobId"])
-        assert cli("history")["records"] == before[1]
-        print("PASS  Installed mkvmerge supports FLAC splitting and both parts retain the track")
-        return
-    assert "cannot be split" in probe.stdout + probe.stderr, probe
-    errors = [
-        cli("split", "--plan", "-", payload=request_plan, success=False)["error"],
-        ipc("chapter_mkv_split", False, request=request_plan),
-    ]
-    assert errors[0]["exit_code"] == 5
-    assert errors[0]["code"] == "MKV_SPLIT_UNSUPPORTED_TRACK", errors[0]
-    # The HTTP API uses lowercase codes. The WebUI bridge restores [CODE] for the app.
-    assert errors[1]["code"] == "mkv_split_unsupported_track", errors[1]
-    assert not target.exists() or not any(target.iterdir())
-    assert (source.read_bytes(), cli("history")["records"]) == before
-    print("PASS  CLI and WebUI report unsupported tracks without changing media or history")
+def check_flac_split(work, ipc):
+    pcm = split_media.make_sources(work)
+    before = cli("history")["records"]
+    for client, name, flac_count, sub_count in [
+        ("cli", "audio", 2, 0),
+        ("cli", "movie", 2, 3),
+        ("http", "movie", 2, 3),
+        ("http", "plain", 0, 3),
+        ("cli", "high", 1, 1),
+        ("cli", "sync", 2, 3),
+    ]:
+        # The 1.990 s cut is between video keyframes. The fractional chapter
+        # in the sync case represents the same MKV tick as the 2 s keyframe.
+        cut = 2_000_333_333 if name == "sync" else 1_990_000_000
+        source = work / f"{name}.mkv"
+        target = work / f"{client}-{name}"
+        original = hashlib.sha256(source.read_bytes()).digest(), source.stat().st_mtime_ns
+        plan = {
+            "sourceMkv": str(source), "outputDir": str(target), "totalDurationNs": 4_000_000_000,
+            "segments": [
+                {"fileName": "A.mkv", "ranges": [{"startNs": 0, "endNs": cut}]},
+                {"fileName": "B.mkv", "ranges": [{"startNs": cut, "endNs": None}]},
+            ],
+        }
+        if name == "high":
+            for scan in (cli("chapter", "scan", "--source", source), ipc("chapter_scan", source=str(source))):
+                assert scan["flacTrackIds"] == [1] and scan["subtitleTrackIds"] == [2], scan
+        if client == "cli" and name == "movie":
+            dry = cli("split", "--plan", "-", "--dry-run", payload=plan)
+            assert dry["strategy"] == "inspectTimeline" and dry["argv"] is dry["commandline"] is None
+            assert dry["requiredTools"] == ["mkvmerge", "mkvextract", "flac"] and not dry["missingTools"]
+            assert dry["flacTrackIds"] == [1, 2] and dry["subtitleTrackIds"] == [3, 4, 5]
+            incomplete = work / "mkvmerge"
+            incomplete.write_text("#!/bin/sh\nexit 77\n", encoding="ascii")
+            incomplete.chmod(0o700)
+            for flag, path, code in [("--mkvmerge", incomplete, "MKVEXTRACT_NOT_FOUND"),
+                                     ("--flac", work / "absent", "FLAC_NOT_FOUND")]:
+                error = cli("split", "--plan", "-", flag, str(path), payload=plan, success=False)
+                assert error["error"]["code"] == code, error
+            assert not target.exists() and cli("history")["records"] == before
+        if client == "cli":
+            result = cli("split", "--plan", "-", payload=plan)
+            assert result["executed"] and result["status"] == "success"
+        else:
+            result = ipc("chapter_mkv_split", request=plan)
+        counts = result["flacTrackCount"], result["subtitleTrackCount"]
+        assert all(type(n) is int for n in counts) and counts == (flac_count, sub_count), result
+        outputs = result["outputs"]
+        paths = [target / "A.mkv", target / "B.mkv"]
+        assert [Path(item["path"]) for item in outputs] == paths and set(target.iterdir()) == set(paths)
+        assert [(item["startNs"], item["endNs"]) for item in outputs] == [(0, cut), (cut, None)]
+        assert all(path.stat().st_size == item["sizeBytes"] > 0 for path, item in zip(paths, outputs))
+        if name == "high":
+            split_media.check_high_resolution(source, paths, pcm)
+        else:
+            split_media.check_parts(source, paths, pcm, 1990 if name == "audio" else 2000)
+
+        job = result["jobId"]
+        check = cli("history", "check", "--job", job)["result"]
+        assert check["available"] == [True, True] and check["record"]["jobId"] == job
+        assert check["record"]["origin"] == "split"
+        assert [Path(item["path"]) for item in check["record"]["files"]] == paths
+        ipc("capture_history_forget", jobId=job)
+        assert cli("history")["records"] == before and all(path.is_file() for path in paths)
+        assert (hashlib.sha256(source.read_bytes()).digest(), source.stat().st_mtime_ns) == original
+        print(f"PASS  {client} {name} split, {flac_count} FLAC and {sub_count} subtitle tracks, media and receipt")
+
+    source = work / "movie.mkv"
+    target = work / "joined"
+    ranges = [{"startNs": 0, "endNs": 1_600_000_000}, {"startNs": 2_400_000_000, "endNs": None}]
+    result = ipc("chapter_mkv_split", request={
+        "sourceMkv": str(source), "outputDir": str(target),
+        "segments": [{"fileName": "joined.mkv", "ranges": ranges}],
+    })
+    assert result["flacTrackCount"] == 2 and result["subtitleTrackCount"] == 3
+    split_media.check_joined(source, target / "joined.mkv", pcm)
+    ipc("capture_history_forget", jobId=result["jobId"])
+    assert cli("history")["records"] == before
+    print("PASS  HTTP joined ranges, aligned frames, PCM, single subtitle events and empty PGS track")
+
+    source = split_media.make_boundary_source(work)
+    cuts = [0, 990_000_000, 1_990_000_000, 2_990_000_000, None]
+    result = ipc("chapter_mkv_split", request={
+        "sourceMkv": str(source), "outputDir": str(work / "boundaries"),
+        "segments": [{"fileName": f"E{i}.mkv", "ranges": [{"startNs": a, "endNs": b}]}
+                     for i, (a, b) in enumerate(zip(cuts, cuts[1:]))],
+    })
+    split_media.check_text_boundaries(source, [Path(file["path"]) for file in result["outputs"]])
+    ipc("capture_history_forget", jobId=result["jobId"])
+    assert cli("history")["records"] == before
+    print("PASS  Overlapping SSA across four episodes and SRT exactly at each boundary")
+    check_failed_publication(work, before)
+
+
+def check_failed_publication(work, before):
+    """A late failure on the second output must not publish the first one."""
+    source = work / "plain.mkv"
+    original = hashlib.sha256(source.read_bytes()).digest()
+    wrapper = work / "test-mkvmerge"
+    for mode, code in [("subtitle", "MKV_SPLIT_VERIFY_FAILED"), ("conflict", "MKV_SPLIT_EXISTS")]:
+        target = work / mode
+        plan = {
+            "sourceMkv": str(source), "outputDir": str(target),
+            "segments": [{"fileName": "A.mkv", "ranges": [{"startNs": 0, "endNs": 2_000_000_000}]},
+                         {"fileName": "B.mkv", "ranges": [{"startNs": 2_000_000_000, "endNs": None}]}],
+        }
+        # Use the real tool, then change a single character in the second
+        # episode or simulate another application creating B.mkv during export.
+        wrapper.write_text(f"""#!/usr/bin/env python3
+from pathlib import Path
+import subprocess, sys
+args = sys.argv[1:]
+status = subprocess.call([{tool("mkvmerge")!r}, *args])
+if status in (0, 1) and "--split" not in args:
+    output = Path(args[args.index("-o") + 1])
+    data = output.read_bytes()
+    if b"Second" in data:
+        if {mode!r} == "subtitle":
+            assert data.count(b"Second") == 1
+            output.write_bytes(data.replace(b"Second", b"SeconX"))
+        else:
+            with Path({str(target / "B.mkv")!r}).open("xb") as other:
+                other.write(b"existing")
+sys.exit(status)
+""", encoding="utf8")
+        wrapper.chmod(0o700)
+        error = cli("split", "--plan", "-", "--mkvmerge", wrapper, payload=plan, success=False)
+        assert error["error"]["code"] == code, error
+        expected = {"B.mkv": b"existing"} if mode == "conflict" else {}
+        assert {file.name: file.read_bytes() for file in target.iterdir()} == expected
+        assert cli("history")["records"] == before and hashlib.sha256(source.read_bytes()).digest() == original
+    print("PASS  Changed subtitle and late target conflict rejected before publication")
 
 
 def file_source_capture(root, movie, names):
@@ -428,7 +526,8 @@ def workflow(root):
     assert not out.exists() and len(cli("history")["records"]) == 1
 
     def first_session(ipc):
-        check_flac_split(root, plan, ipc)
+        with tempfile.TemporaryDirectory(prefix="分集 ", dir=root) as work:
+            check_flac_split(Path(work), ipc)
         names[2] = "Encore"
         chapters = [dict(startNs=t, name=name) for t, name in zip(times, names)]
         ipc("chapter_apply", mkvPath=str(movie), chapters=chapters)
@@ -436,6 +535,7 @@ def workflow(root):
         check = ipc("capture_history_check", query={"kind": "job", "jobId": "bd-42"})
         assert check["available"] == [True]
         result = ipc("chapter_mkv_split", request=plan)
+        assert result["flacTrackCount"] == result["subtitleTrackCount"] == 0
         outputs = result["outputs"]
         assert [Path(output["path"]) for output in outputs] == [out / "A.mkv", out / "B.mkv"]
         assert all(Path(output["path"]).stat().st_size == output["sizeBytes"] > 0 for output in outputs)
@@ -471,6 +571,7 @@ def workflow(root):
     print("PASS  Authenticated CLI and WebUI share live settings, policy, revision and review validation")
     plan["outputDir"] = str(root / "cli-split")
     actual = cli("split", "--plan", "-", payload=plan)
+    assert actual["flacTrackCount"] == actual["subtitleTrackCount"] == 0
     receipt = next(row for row in cli("history")["records"] if row["origin"] == "split")
     assert receipt["jobId"] == actual["jobId"]
     assert [item["path"] for item in receipt["files"]] == [item["path"] for item in actual["outputs"]]

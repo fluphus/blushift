@@ -32,6 +32,8 @@ const LATEST_RISK_TEXT =
   "上游新版本可能破坏 BD-J 菜单或 CD 抓取；安装失败会保留原版本，可随时回滚。";
 
 export interface DepsUpdatesSectionProps {
+  /** 与运行环境的托管安装使用同一平台限制。 */
+  flacPackage: boolean;
   /** `deps_status`（提供当前频道与安装状态）；null = 尚未读取。 */
   status: DepsStatusDto | null;
   /** 是否有安装/部署/回滚任务在跑（禁用按钮）。 */
@@ -64,12 +66,16 @@ interface PendingLatest {
  */
 export function DepsUpdatesSection({
   status,
+  flacPackage,
   busy,
   onBusyChange,
   onRefresh,
 }: DepsUpdatesSectionProps) {
   const toast = useToast();
-  const [updates, setUpdates] = useState<DepsUpdatesDto | null>(null);
+  const [allUpdates, setUpdates] = useState<DepsUpdatesDto | null>(null);
+  const updates = useMemo(() => !allUpdates || flacPackage ? allUpdates : {
+    ...allUpdates, items: allUpdates.items.filter((item) => item.componentId !== "flac"),
+  }, [allUpdates, flacPackage]);
   const [checking, setChecking] = useState(false);
   const [checkError, setCheckError] = useState<string | null>(null);
   const [channelConfirmOpen, setChannelConfirmOpen] = useState(false);

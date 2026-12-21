@@ -1,27 +1,23 @@
-//! Lossless MKV splitting by MPLS timeline using **mkvmerge** `--split parts:`.
+//! Lossless MKV splitting. Video and regular audio stay in mkvmerge. For embedded FLAC,
+//! the shared runner cuts decoded samples once on actual media boundaries and re-encodes
+//! losslessly. Timed subtitles spanning a cut are clipped to both local timelines.
 //!
-//! `mkvmerge --split parts:start-end[,[+]start2-end2,...]` only re-muxes Matroska: no
-//! re-encoding, no track loss. Each `parts:` item produces an output file; an item prefixed
-//! with `+` is appended to the previous output (used to merge discontinuous chapter ranges
-//! into one episode).
+//! Paths and ranges are validated before any tool starts. A known source duration
+//! bounds the plan, with tolerance for the final playlist end. The source is never
+//! an output. Windows path comparisons ignore case, while POSIX retains it.
 //!
-//! Safety boundaries:
-//! - **Validate before execute**: source MKV, output directory, file names and every time
-//!   range are validated before mkvmerge is started; validation never creates directories or
-//!   touches targets.
-//! - **Source duration**: when the MKV header supplies a duration, bound starts and ends against
-//!   it and allow the final end to land within the EOF tolerance. The playlist duration is a
-//!   diagnostic hint. With no source duration, preserve the requested ends and let mkvmerge run.
-//! - **Never overwrite the source**: target paths are compared case-insensitively (with
-//!   canonicalisation) against the source.
-//! - **Atomic staging**: mkvmerge writes only to `<output>/.blushift-split-<pid>-<seq>/part.mkv`;
-//!   an RAII guard removes staging on success/failure/cancel/timeout.
-//! - **WP7 overwrite hardening**: when `overwrite=true` and a target exists, the existing
-//!   file is moved to `<target>.blushift-bak-<seq>` first, then the staged output is renamed
-//!   into place. The backup is deleted **only after a successful rename**; if the rename
-//!   fails, the backup is rolled back so user data is never lost.
-//! - Cancellation is a shared `&AtomicBool` (no host-specific cancel token).
-//! - The mkvmerge executable must be executable (`mode & 0o111`) on Unix.
+//! Tools work inside a private directory next to the targets. A guard cleans up
+//! intermediate files on completion, cancellation or failure. All parts are checked
+//! before publication. Each rename is atomic on the output volume. An explicit
+//! overwrite backs up that file first and attempts restoration if the move fails.
+
+mod audio;
+mod matroska;
+mod pgs;
+mod pipeline;
+mod sidecar;
+mod subtitles;
+mod timeline;
 
 use std::collections::BTreeSet;
 use std::io::Read;
@@ -93,6 +89,8 @@ pub struct MkvmergeEnv {
     pub deps_roots: Vec<(PathBuf, MkvmergeSource)>,
     /// MKVToolNix installer directories from the Windows registry (last fallback).
     pub registry_dirs: Vec<PathBuf>,
+    /// Resolved by the same environment as CD tools. Only required for FLAC.
+    pub flac_path: Option<PathBuf>,
 }
 
 impl MkvmergeEnv {
@@ -109,8 +107,11 @@ impl MkvmergeEnv {
 
     /// Build from an existing [`PlatformPaths`] + env snapshot without reading the registry.
     pub fn from_platform_paths(paths: &PlatformPaths, env: &EnvMap) -> Self {
-        let search = ToolEnv::from_platform_paths(paths, env).mkvtoolnix_search(Tool::MkvMerge);
+        let tools = ToolEnv::from_platform_paths(paths, env);
+        let search = tools.mkvtoolnix_search(Tool::MkvMerge);
+        let flac_path = tools::find_tool(Tool::Flac, &tools).map(|tool| tool.path);
         Self {
+            flac_path,
             override_path: search.override_path,
             configured_directory: search.configured_directory,
             program_dirs: search.program_dirs,
@@ -135,12 +136,17 @@ impl MkvmergeEnv {
             path_dirs: env.path_dirs.clone(),
             deps_roots: env.deps_roots.clone(),
             registry_dirs: env.registry_dirs.clone(),
+            flac_path: tools::find_in_path(
+                &Tool::Flac.exe_names(OsFamily::current()),
+                &env.path_dirs,
+            ),
         }
     }
 
     /// Test / injection environment (no real env vars).
     pub fn for_test(program_dirs: Vec<PathBuf>, path_dirs: Vec<PathBuf>) -> Self {
         Self {
+            flac_path: tools::find_in_path(&Tool::Flac.exe_names(OsFamily::current()), &path_dirs),
             override_path: None,
             configured_directory: None,
             program_dirs,
@@ -149,6 +155,34 @@ impl MkvmergeEnv {
             registry_dirs: Vec::new(),
         }
     }
+}
+
+/// Header-only inspection for dry runs. Actual subtitle overlap and video
+/// boundaries are checked when the split starts.
+pub fn split_track_ids(source: &Path) -> Result<(Vec<usize>, Vec<usize>), String> {
+    pipeline::ids(source)
+}
+
+/// Inspect the payload of an already bounded Matroska Tracks element. A
+/// missing/unsupported table must not prevent reading the file's chapters.
+pub fn split_track_ids_from_table(table: &[u8]) -> Option<(Vec<usize>, Vec<usize>)> {
+    matroska::parse_tracks(table)
+        .ok()
+        .map(|tracks| pipeline::selected(&tracks))
+}
+
+/// Use only the selected MKVToolNix installation, including the root launcher
+/// on managed Linux. Never search next to a user-supplied movie.
+pub fn mkvextract_for(merge: &Path) -> Option<PathBuf> {
+    let path = merge.with_file_name(if cfg!(windows) {
+        "mkvextract.exe"
+    } else {
+        "mkvextract"
+    });
+    (path.is_absolute()
+        && tools::is_executable(&path)
+        && path.metadata().is_ok_and(|m| m.len() > 0))
+    .then_some(path)
 }
 
 /// Locate mkvmerge; returns a structured error with install hints when missing.
@@ -279,6 +313,11 @@ pub struct MkvSplitResultDto {
     pub tool_source: String,
     pub parts_spec: String,
     pub outputs: Vec<MkvSplitOutputFileDto>,
+    /// Number of separately cut FLAC tracks and rebuilt subtitle tracks.
+    #[serde(default)]
+    pub flac_track_count: usize,
+    #[serde(default)]
+    pub subtitle_track_count: usize,
     pub warnings: Vec<String>,
     pub elapsed_ms: u64,
     pub message: String,
@@ -387,7 +426,7 @@ pub fn validate_and_build_plan(request: &MkvSplitRequestDto) -> Result<MkvSplitP
                 ),
             ));
         }
-        if !request.overwrite && target_path.exists() {
+        if existing_output(&target_path)? && !request.overwrite {
             existing_targets.push(file_name.clone());
         }
 
@@ -502,7 +541,11 @@ pub fn validate_and_build_plan(request: &MkvSplitRequestDto) -> Result<MkvSplitP
         ));
     }
 
-    let parts_spec = build_parts_spec(&planned_segments, source_duration_ns)?;
+    let video_scale = matroska::header(&source_mkv)
+        .ok()
+        .filter(|h| h.tracks.iter().any(|t| t.kind == 1))
+        .map_or(1, |h| h.scale);
+    let parts_spec = build_parts_spec(&planned_segments, source_duration_ns, video_scale)?;
 
     // Single segment with open start and open end == whole-file copy: reject as a no-op.
     if parts_spec == "-" {
@@ -829,6 +872,7 @@ pub fn split_output_diagnostic(
 fn build_parts_spec(
     segments: &[PlannedSplitSegment],
     source_duration_ns: Option<u64>,
+    video_scale: u64,
 ) -> Result<String, String> {
     let mut spec = String::new();
     let segment_count = segments.len();
@@ -836,14 +880,21 @@ fn build_parts_spec(
         for (range_index, range) in segment.ranges.iter().enumerate() {
             let is_last_range =
                 segment_index + 1 == segment_count && range_index + 1 == segment.ranges.len();
-            let start_text = if range.start_ns == 0 {
+            let start = timeline::video_boundary(range.start_ns, video_scale);
+            let end = split_parts_range_end(range.end_ns, source_duration_ns, is_last_range)
+                .map(|ns| timeline::video_boundary(ns, video_scale));
+            if end.is_some_and(|stop| stop <= start) {
+                return Err(coded(
+                    codes::MKV_SPLIT_INPUT_INVALID,
+                    format!("第 {} 段的范围小于视频时间戳精度", segment_index + 1),
+                ));
+            }
+            let start_text = if start == 0 {
                 String::new()
             } else {
-                apply::format_chapter_time_ns(range.start_ns)
+                apply::format_chapter_time_ns(start)
             };
-            let end_text = split_parts_range_end(range.end_ns, source_duration_ns, is_last_range)
-                .map(apply::format_chapter_time_ns)
-                .unwrap_or_default();
+            let end_text = end.map(apply::format_chapter_time_ns).unwrap_or_default();
             if !spec.is_empty() {
                 spec.push(',');
             }
@@ -979,6 +1030,7 @@ struct ProgressSink<'a> {
     job_id: String,
     percent: f64,
     last_split_percent: Option<u8>,
+    stage: (&'static str, f64, f64, &'static str),
     callback: &'a mut dyn FnMut(MkvSplitProgressDto),
 }
 
@@ -988,12 +1040,13 @@ impl<'a> ProgressSink<'a> {
             job_id,
             percent: 0.0,
             last_split_percent: None,
+            stage: ("splitting", 0., 100., "正在分割"),
             callback,
         }
     }
 
     fn emit(&mut self, phase: &str, percent: f64, message: impl Into<String>) {
-        self.percent = percent.clamp(0.0, 100.0);
+        self.percent = percent.clamp(self.percent, 100.0);
         (self.callback)(MkvSplitProgressDto {
             job_id: self.job_id.clone(),
             phase: phase.to_string(),
@@ -1002,15 +1055,21 @@ impl<'a> ProgressSink<'a> {
         });
     }
 
+    fn stage(&mut self, phase: &'static str, from: f64, to: f64, message: &'static str) {
+        self.stage = (phase, from, to, message);
+        self.last_split_percent = None;
+        self.emit(phase, from, message);
+    }
     fn splitting(&mut self, percent: u8) {
         if self.last_split_percent == Some(percent) {
             return;
         }
         self.last_split_percent = Some(percent);
+        let (phase, start, end, message) = self.stage;
         self.emit(
-            "splitting",
-            f64::from(percent),
-            format!("正在分割：{percent}%"),
+            phase,
+            start + (end - start) * f64::from(percent) / 100.,
+            message,
         );
     }
 }
@@ -1078,7 +1137,15 @@ fn create_staging_dir(output_dir: &Path) -> Result<PathBuf, String> {
             std::process::id(),
             sequence
         ));
-        match std::fs::create_dir(&candidate) {
+        let builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        let builder = {
+            use std::os::unix::fs::DirBuilderExt;
+            let mut private = builder;
+            private.mode(0o700);
+            private
+        };
+        match builder.create(&candidate) {
             Ok(()) => return Ok(candidate),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => {
@@ -1105,12 +1172,24 @@ pub fn run_mkv_split(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(MkvSplitProgressDto),
 ) -> Result<MkvSplitResultDto, String> {
+    run_mkv_split_guarded(request, env, cancel, progress, |_, _| Ok(()))
+}
+
+/// Let the host check its managed binaries and reserve targets after validation and
+/// before any worker starts. The caller retains its reservation through finalization.
+pub fn run_mkv_split_guarded(
+    request: &MkvSplitRequestDto,
+    env: &MkvmergeEnv,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(MkvSplitProgressDto),
+    guard: impl FnOnce(&MkvSplitPlan, &MkvmergeLocation) -> Result<(), String>,
+) -> Result<MkvSplitResultDto, String> {
     let started = Instant::now();
     let job_id = new_job_id();
     let mut sink = ProgressSink::new(job_id.clone(), progress);
     sink.emit("preparing", 0.0, "正在校验分割请求…");
 
-    let outcome = execute_split(request, env, cancel, &mut sink, &job_id, started);
+    let outcome = execute_split(request, env, cancel, &mut sink, &job_id, started, guard);
     match outcome {
         Ok(result) => {
             sink.emit("done", 100.0, result.message.clone());
@@ -1198,8 +1277,76 @@ pub fn build_mkvmerge_split_argv(
     argv.push(staging_output.display().to_string());
     argv.push("--split".to_string());
     argv.push(parts_argument.to_string());
+    if let Ok(header) = matroska::header(source_mkv) {
+        argv.extend(
+            pipeline::packetizer_args(&header)
+                .iter()
+                .map(|s| s.to_string()),
+        );
+    }
     argv.push(source_mkv.display().to_string());
     argv
+}
+
+fn cancelled(flag: &AtomicBool) -> Result<(), String> {
+    if flag.load(Ordering::Relaxed) {
+        return Err(coded(codes::MKV_SPLIT_CANCELLED, "分割已取消"));
+    }
+    Ok(())
+}
+
+fn hidden(_command: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        _command.creation_flags(CREATE_NO_WINDOW);
+    }
+}
+
+fn run_tool(
+    command: &mut Command,
+    name: &str,
+    cancel: &AtomicBool,
+    sink: &mut ProgressSink<'_>,
+) -> Result<MkvmergeRun, String> {
+    cancelled(cancel)?;
+    let extract = name == "mkvextract";
+    let code = if extract {
+        codes::MKV_SPLIT_AUDIO_FAILED
+    } else {
+        codes::MKVMERGE_FAILED
+    };
+    hidden(command);
+    let child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| coded(code, format!("无法启动 {name}：{e}")))?;
+    let mut guard = ChildKillGuard::new(child);
+    let mut run = watch_tool(guard.child_mut(), name, code, cancel, sink)?;
+    guard.disarm();
+    match run.status_code {
+        Some(0) => {}
+        _ if extract => {
+            return Err(coded(
+                code,
+                format!(
+                    "mkvextract 提取失败：{}",
+                    combined_excerpt(&run.stdout, &run.stderr)
+                ),
+            ))
+        }
+        Some(1) => {
+            if run.warnings.is_empty() {
+                run.warnings
+                    .push("mkvmerge 返回警告，请检查输出文件。".into())
+            }
+        }
+        status => return Err(mkvmerge_split_failure(status, &run.stdout, &run.stderr)),
+    }
+    Ok(run)
 }
 
 fn execute_split(
@@ -1209,10 +1356,12 @@ fn execute_split(
     sink: &mut ProgressSink<'_>,
     job_id: &str,
     started: Instant,
+    guard: impl FnOnce(&MkvSplitPlan, &MkvmergeLocation) -> Result<(), String>,
 ) -> Result<MkvSplitResultDto, String> {
     // 1) All validation before creating directories / starting processes.
     let plan = validate_and_build_plan(request)?;
     let tool = resolve_mkvmerge(env)?;
+    guard(&plan, &tool)?;
     if cancel.load(Ordering::Relaxed) {
         return Err(coded(
             codes::MKV_SPLIT_CANCELLED,
@@ -1220,6 +1369,7 @@ fn execute_split(
         ));
     }
 
+    let mut pipeline = pipeline::Pipeline::inspect(&plan, &tool, env)?;
     // 2) Output directory is created only after validation.
     std::fs::create_dir_all(&plan.output_dir).map_err(|error| {
         coded(
@@ -1242,65 +1392,27 @@ fn execute_split(
         path: staging_dir.clone(),
     };
     let staging_output = staging_dir.join("part.mkv");
-    let parts_argument = format!("parts:{}", plan.parts_spec);
-
-    // 3) Start mkvmerge (fixed args, no shell, CREATE_NO_WINDOW on Windows).
-    sink.emit(
-        "splitting",
-        0.0,
-        format!("已启动 mkvmerge，正在切割 {} 个分段…", plan.segments.len()),
-    );
+    pipeline.prepare(&plan, &staging_dir, cancel, sink)?;
+    let parts_argument = format!("parts:{}", pipeline.split_spec(&plan));
     let mut command = Command::new(&tool.path);
     configure_mkvmerge_locale(&mut command);
     command
         .arg("-o")
         .arg(&staging_output)
         .arg("--split")
-        .arg(&parts_argument)
-        .arg(&plan.source_mkv)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt as _;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
+        .arg(&parts_argument);
+    pipeline.configure_split(&mut command, &plan, &staging_dir);
+    if pipeline.active() {
+        sink.stage("splitting", 45., 70., "正在分割视频和其他轨道…");
+    } else {
+        sink.stage("splitting", sink.percent, 99., "正在分割…");
     }
-    let child = command.spawn().map_err(|error| {
-        coded(
-            codes::MKVMERGE_FAILED,
-            format!(
-                "无法启动 mkvmerge（{}）：{error}；请确认文件未被安全软件拦截且版本可执行",
-                tool.path.display()
-            ),
-        )
-    })?;
-    // Never leave mkvmerge running as an orphan if any later step returns early.
-    let mut child_guard = ChildKillGuard::new(child);
-
-    let run = watch_mkvmerge(child_guard.child_mut(), cancel, sink)?;
-    // watch_mkvmerge observed the exit status (and reaps the child); no kill is needed now.
-    child_guard.disarm();
-
-    // 4) Exit code: 0 = success; 1 = success with warnings; anything else = failure.
+    let run = run_tool(&mut command, "mkvmerge", cancel, sink)?;
     let mut warnings = run.warnings;
-    match run.status_code {
-        Some(0) => {}
-        Some(1) => {
-            if warnings.is_empty() {
-                warnings.push(
-                    "mkvmerge 退出码 1（有警告，但未捕获到警告文本）：请检查输出文件是否完整"
-                        .to_string(),
-                );
-            }
-        }
-        other => return Err(mkvmerge_split_failure(other, &run.stdout, &run.stderr)),
-    }
-
-    // 5) Verify every expected staging artifact exists and is non-empty before moving.
+    // Verify every expected staging artifact before publishing any part.
     let mut staged: Vec<(&PlannedSplitSegment, PathBuf, u64)> =
         Vec::with_capacity(plan.segments.len());
+    let mut staged_index = 0;
     for segment in &plan.segments {
         let diagnostic = || {
             split_output_diagnostic(
@@ -1314,23 +1426,30 @@ fn execute_split(
                 run.status_code,
             )
         };
-        let numbered = staging_dir.join(format!("part-{:03}.mkv", segment.index + 1));
-        let candidate = if numbered.is_file() {
-            numbered
-        } else if plan.segments.len() == 1 && staging_output.is_file() {
-            // mkvmerge does not add the `-001` suffix for a single output (v103 behaviour).
-            staging_output.clone()
-        } else {
-            return Err(coded(
-                codes::MKV_SPLIT_OUTPUT_MISSING,
-                format!(
-                    "mkvmerge 未生成分段文件（预期 {}）。{} mkvmerge 输出为 {}",
-                    numbered.display(),
-                    diagnostic(),
-                    combined_excerpt(&run.stdout, &run.stderr)
-                ),
-            ));
-        };
+        let count = pipeline.files_per_part(segment.index);
+        let mut inputs = Vec::with_capacity(count);
+        for _ in 0..count {
+            staged_index += 1;
+            let numbered = staging_dir.join(format!("part-{staged_index:03}.mkv"));
+            let candidate = if numbered.is_file() {
+                numbered
+            } else if count == 1 && plan.segments.len() == 1 && staging_output.is_file() {
+                // mkvmerge does not add the `-001` suffix for a single output (v103 behaviour).
+                staging_output.clone()
+            } else {
+                return Err(coded(
+                    codes::MKV_SPLIT_OUTPUT_MISSING,
+                    format!(
+                        "mkvmerge 未生成分段文件（预期 {}）。{} mkvmerge 输出为 {}",
+                        numbered.display(),
+                        diagnostic(),
+                        combined_excerpt(&run.stdout, &run.stderr)
+                    ),
+                ));
+            };
+            inputs.push(candidate);
+        }
+        let candidate = pipeline.finish(&tool.path, inputs, segment.index, cancel, sink)?;
         let metadata = std::fs::metadata(&candidate).map_err(|error| {
             coded(
                 codes::MKV_SPLIT_OUTPUT_MISSING,
@@ -1354,9 +1473,24 @@ fn execute_split(
         staged.push((segment, candidate, metadata.len()));
     }
 
-    // 6) Move into final targets (staging and targets share a directory, so rename is atomic
-    //    and stays on one volume). WP7: backup + rollback on overwrite.
-    sink.emit("finalizing", 100.0, "正在整理输出文件…");
+    // Publish one file at a time on the same volume, retaining its backup until moved.
+    warnings.extend(pipeline.warnings());
+    sink.emit("finalizing", 99.0, "正在整理输出文件…");
+    cancelled(cancel)?;
+    // A long encode gives other applications time to populate the output
+    // directory. Recheck the entire batch before publishing the first file.
+    for (segment, _, _) in &staged {
+        if existing_output(&segment.target_path)? && !request.overwrite {
+            return Err(coded(
+                codes::MKV_SPLIT_EXISTS,
+                format!(
+                    "拆分期间已出现同名文件：{}，未覆盖任何文件",
+                    segment.target_path.display()
+                ),
+            ));
+        }
+    }
+    cancelled(cancel)?;
     let mut outputs = Vec::with_capacity(staged.len());
     for (segment, staging_file, size_bytes) in staged {
         let measured_duration_ns = read_mkv_duration_ns(&staging_file);
@@ -1400,6 +1534,8 @@ fn execute_split(
         tool_path: tool.path.display().to_string(),
         tool_source: tool.source.as_str().to_string(),
         parts_spec: plan.parts_spec,
+        flac_track_count: pipeline.audio.len(),
+        subtitle_track_count: pipeline.subs.len(),
         outputs,
         warnings,
         elapsed_ms,
@@ -1416,21 +1552,41 @@ pub struct CommitOutcome {
     pub backup_removed: bool,
 }
 
+/// An overwrite may only move aside a regular file. In particular, a directory
+/// named "Episode.mkv" or a dangling link must never be renamed as a backup.
+fn existing_output(target: &Path) -> Result<bool, String> {
+    match std::fs::symlink_metadata(target) {
+        Ok(meta) if meta.is_file() => Ok(true),
+        Ok(_) => Err(coded(
+            codes::MKV_SPLIT_INPUT_INVALID,
+            format!("目标已存在且不是普通文件：{}", target.display()),
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(coded(
+            codes::CHAPTER_IO_FAILED,
+            format!("无法检查输出文件 {}：{e}", target.display()),
+        )),
+    }
+}
+
 /// Pick `<target>.blushift-bak-<seq>` (never an existing path).
-fn next_backup_path(target: &Path) -> PathBuf {
+fn next_backup_path(target: &Path) -> Result<PathBuf, String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(1);
     for _ in 0..1000 {
         let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let mut name = target.as_os_str().to_os_string();
         name.push(format!(".blushift-bak-{sequence}"));
         let candidate = PathBuf::from(name);
-        if !candidate.exists() {
-            return candidate;
+        if std::fs::symlink_metadata(&candidate)
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        {
+            return Ok(candidate);
         }
     }
-    let mut name = target.as_os_str().to_os_string();
-    name.push(".blushift-bak-fallback");
-    PathBuf::from(name)
+    Err(coded(
+        codes::CHAPTER_IO_FAILED,
+        "找不到可用的旧文件备份路径",
+    ))
 }
 
 /// Move a staged output into `target`, backing up an existing target first.
@@ -1444,7 +1600,7 @@ pub fn commit_staged_output(
     target: &Path,
     overwrite: bool,
 ) -> Result<CommitOutcome, String> {
-    let target_existed = target.exists();
+    let target_existed = existing_output(target)?;
     if target_existed && !overwrite {
         return Err(coded(
             codes::MKV_SPLIT_EXISTS,
@@ -1471,7 +1627,7 @@ pub fn commit_staged_output(
         });
     }
 
-    let backup = next_backup_path(target);
+    let backup = next_backup_path(target)?;
     std::fs::rename(target, &backup).map_err(|error| {
         coded(
             codes::CHAPTER_IO_FAILED,
@@ -1518,14 +1674,16 @@ pub fn commit_staged_output(
 }
 
 /// Read mkvmerge stdout/stderr until exit; handles cancellation and timeout.
-fn watch_mkvmerge(
+fn watch_tool(
     child: &mut Child,
+    name: &str,
+    code: &str,
     cancel: &AtomicBool,
     sink: &mut ProgressSink<'_>,
 ) -> Result<MkvmergeRun, String> {
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
-    let (sender, receiver) = mpsc::channel::<StreamLine>();
+    let (sender, receiver) = mpsc::sync_channel::<StreamLine>(128);
     // If a reader thread cannot start, reap the child first so mkvmerge cannot keep writing
     // into staging (the guard removes it afterwards).
     if let Err(error) = spawn_line_reader(stdout, sender.clone(), true) {
@@ -1554,18 +1712,15 @@ fn watch_mkvmerge(
             let _ = child.wait();
             return Err(coded(
                 codes::MKV_SPLIT_CANCELLED,
-                "分割已取消：mkvmerge 已终止，staging 临时文件已清理",
+                format!("分割已取消，{name} 已停止"),
             ));
         }
         if status_code.is_none() && Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
             return Err(coded(
-                codes::MKVMERGE_FAILED,
-                format!(
-                    "mkvmerge 超时（{}s），已强制结束并清理 staging 临时文件",
-                    MKVMERGE_TIMEOUT.as_secs()
-                ),
+                code,
+                format!("{name} 超时（{}s），已停止", MKVMERGE_TIMEOUT.as_secs()),
             ));
         }
         if status_code.is_none() {
@@ -1578,10 +1733,7 @@ fn watch_mkvmerge(
                 Err(error) => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(coded(
-                        codes::MKVMERGE_FAILED,
-                        format!("等待 mkvmerge 退出失败：{error}"),
-                    ));
+                    return Err(coded(code, format!("等待 {name} 退出失败：{error}")));
                 }
             }
         }
@@ -1653,7 +1805,7 @@ fn handle_stream_line(
 
 fn spawn_line_reader(
     pipe: Option<impl Read + Send + 'static>,
-    sender: mpsc::Sender<StreamLine>,
+    sender: mpsc::SyncSender<StreamLine>,
     is_stdout: bool,
 ) -> Result<(), String> {
     let Some(mut pipe) = pipe else {
@@ -1935,6 +2087,37 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn temporary_track_files_are_private_to_the_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp_root("split-private");
+        let dir = create_staging_dir(&root).unwrap();
+        assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o077, 0);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn extract_only_uses_a_nonempty_sibling_of_the_selected_merge() {
+        let root = temp_root("split-extract");
+        let merge = root.join("suite").join(MKVMERGE_EXE);
+        let bin = if cfg!(windows) {
+            "mkvextract.exe"
+        } else {
+            "mkvextract"
+        };
+        let extract = merge.with_file_name(bin);
+        touch_tool(&merge);
+        touch_tool(&root.join(bin));
+        assert!(mkvextract_for(&merge).is_none());
+        assert!(mkvextract_for(Path::new(MKVMERGE_EXE)).is_none());
+        touch_tool(&extract);
+        assert_eq!(mkvextract_for(&merge).as_ref(), Some(&extract));
+        std::fs::write(&extract, b"").unwrap();
+        assert!(mkvextract_for(&merge).is_none());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2285,6 +2468,32 @@ mod tests {
             .next()
             .is_none());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn explicit_overwrite_never_replaces_a_directory_or_dangling_link() {
+        let root = temp_root("split-non-file");
+        let request = MkvSplitRequestDto {
+            overwrite: true,
+            ..fixture(&root, vec![segment("Episode.mkv", vec![range(0, Some(3))])])
+        };
+        let path = root.join("out").join("Episode.mkv");
+        let staged = root.join("staged");
+        std::fs::write(&staged, b"new video").unwrap();
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("original"), b"keep").unwrap();
+        assert!(validate_and_build_plan(&request).is_err());
+        assert!(commit_staged_output(&staged, &path, true).is_err());
+        assert_eq!(std::fs::read(path.join("original")).unwrap(), b"keep");
+        #[cfg(unix)]
+        {
+            let link = root.join("missing.mkv");
+            std::os::unix::fs::symlink("absent", &link).unwrap();
+            assert!(commit_staged_output(&staged, &link, true).is_err());
+            assert!(link.is_symlink());
+        }
+        assert!(staged.is_file());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

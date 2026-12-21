@@ -95,6 +95,9 @@
 
 .mkv-split-warn { color: var(--warn); font-weight: 500; }
 .mkv-split-tool-ready { color: var(--ok); }
+.mkv-split-helpers > summary { cursor: pointer; }
+.mkv-split-helpers[open] { flex-basis: 100%; }
+.mkv-split-helpers .mkv-tool-setup { margin-top: 6px; }
 .mkv-split-tool-path {
   max-width: min(340px, 100%);
   overflow: hidden;

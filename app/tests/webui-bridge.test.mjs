@@ -147,18 +147,30 @@ test("WebUI 选片与忽略各确认一次，随应用换语言，取消不提�
   assert.ok(!app.error.textContent.includes(example));
 });
 
-test("WebUI 把服务器轨道错误还原为桌面端使用的错误码", async () => {
+test("WebUI 在提交前按界面语言说明 FLAC 无损重编码，取消不发请求", async () => {
+  const app = bridge("zh-CN", { signedIn: true });
+  for (const [language, label] of [["zh-CN", /无损重编码/], ["ja", /可逆.*再エンコード/], ["en", /re-encod.*lossless/i]]) {
+    app.document.documentElement.lang = language;
+    await assert.rejects(app.invoke("chapter_mkv_split", { request: {} }), { code: "WEBUI_CONFIRM_DECLINED" });
+    assert.match(app.questions.at(-1), /FLAC/);
+    assert.match(app.questions.at(-1), label);
+  }
+  assert.equal(app.calls.length, 0);
+});
+
+test("WebUI 把服务器拆分错误还原为桌面端使用的错误码", async () => {
   const app = bridge("ja", { signedIn: true });
   app.window.confirm = () => true;
-  app.respond(500, {
-    ok: false, error: { code: "mkv_split_unsupported_track", message: "Track 2" },
-  });
-  await assert.rejects(app.invoke("chapter_mkv_split", { request: {} }), {
-    code: "mkv_split_unsupported_track",
-    message: "[MKV_SPLIT_UNSUPPORTED_TRACK] Track 2",
-  });
+  const codes = ["mkv_split_unsupported_track", "mkvextract_not_found", "flac_not_found",
+    "mkv_split_audio_failed", "mkv_split_subtitle_failed", "mkv_split_timeline_failed", "mkv_split_verify_failed"];
+  for (const code of codes) {
+    app.respond(500, { ok: false, error: { code, message: "Track 2" } });
+    await assert.rejects(app.invoke("chapter_mkv_split", { request: {} }), {
+      code, message: `[${code.toUpperCase()}] Track 2`,
+    });
+  }
   assert.equal(app.stored, example);
-  assert.equal(app.calls.length, 1);
+  assert.equal(app.calls.length, codes.length);
 });
 
 test("WebUI 手选路径始终使用服务器绝对路径，取消保留空值", async () => {

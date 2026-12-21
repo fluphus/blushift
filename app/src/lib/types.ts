@@ -39,6 +39,9 @@ export interface HostFeatureFlagsDto {
   externalMediaHandoff: boolean;
   chapterTools: boolean;
   mkvSplit: boolean;
+  /** 宿主的拆分能力，与本机是否已安装辅助工具无关。旧宿主可省略。 */
+  mkvSplitFlac?: boolean;
+  mkvSplitSubtitles?: boolean;
   metadataScrape: boolean;
 }
 
@@ -2997,6 +3000,9 @@ export interface ChapterScanDto {
   chapters: ChapterMarkDto[];
   /** MKV 内嵌名按 chapters 原始位置逐项对应，未命名的位置保留空字符串。 */
   embeddedNames?: string[];
+  /** 内嵌章节扫描时获得的零基轨道 ID。缺省代表未知，空数组代表没有。 */
+  flacTrackIds?: number[];
+  subtitleTrackIds?: number[];
   marksTotal: number;
   marksIgnored: number;
   candidates: ChapterPlaylistCandidateDto[];
@@ -3193,10 +3199,8 @@ export interface ChapterApplyDto {
 }
 
 /**
- * `chapter_tool_status` 返回（只读文件检测，不执行 mkvpropedit）。
- *
- * 用于章节名 OCR 卡在用户开始编辑前提前告知 MKVToolNix 是否可用；
- * `downloadUrl` 是后端给出的官方下载页（仅供参考）。
+ * `chapter_tool_status` 只读检测。写章节看 available，普通拆分看 mkvmergeAvailable。
+ * 仅处理内嵌 FLAC 时才需要额外工具。旧后端省略的状态视为未知。
  */
 export interface ChapterToolStatusDto {
   /** 用户指定的工具目录，失效时仍保留，以便恢复自动查找。 */
@@ -3213,6 +3217,11 @@ export interface ChapterToolStatusDto {
   mkvmergeSource?: string | null;
   /** mkvmerge 来源中文标签。 */
   mkvmergeSourceLabel?: string | null;
+  /** 只接受与实际使用的 mkvmerge 位于同一目录的 mkvextract。 */
+  mkvextractAvailable?: boolean;
+  mkvextractPath?: string | null;
+  flacAvailable?: boolean;
+  flacPath?: string | null;
   downloadUrl: string;
   message: string;
 }
@@ -3260,7 +3269,7 @@ export interface MkvSplitOutputFileDto {
   measuredDurationNs?: number;
 }
 
-/** `chapter_mkv_split` 结果（mkvmerge 无损封装；保留音轨/字幕/章节）。 */
+/** `chapter_mkv_split` 结果。轨道计数指实际重建的轨道，并非输出文件数。 */
 export interface MkvSplitResultDto {
   jobId: string;
   sourceMkv: string;
@@ -3270,7 +3279,9 @@ export interface MkvSplitResultDto {
   /** 实际传给 mkvmerge 的 `--split parts:` 规格（诊断可复制）。 */
   partsSpec: string;
   outputs: MkvSplitOutputFileDto[];
-  /** mkvmerge 非致命警告（退出码 1 等）。 */
+  flacTrackCount?: number;
+  subtitleTrackCount?: number;
+  /** 分割过程中的非致命警告（mkvmerge 退出码 1 等）。 */
   warnings: string[];
   elapsedMs: number;
   message: string;
@@ -3279,7 +3290,8 @@ export interface MkvSplitResultDto {
 /** `listen("mkvsplit://progress")` payload。 */
 export interface MkvSplitProgressDto {
   jobId: string;
-  phase: "preparing" | "splitting" | "finalizing" | "done" | "cancelled" | "error" | string;
+  phase: "preparing" | "analyzing" | "extracting" | "splitting" | "audio" | "subtitles"
+    | "remuxing" | "verifying" | "finalizing" | "done" | "cancelled" | "error" | string;
   /** 0..100。 */
   percent: number;
   message: string;

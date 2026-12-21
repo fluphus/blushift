@@ -32,6 +32,8 @@ Blushift 可以播放蓝光、UHD 蓝光和 DVD，把视频保存为 MKV，也�
 
 **Linux x64 NAS** · 在仓库根目录运行 `docker compose up -d --build`。默认只在本机 `127.0.0.1:17890` 提供 WebUI，不会自动接管光驱。登录、挂载输出目录和接入光驱请看 [Docker 部署指南](docs/DOCKER.md)。提取影碟视频需另装 MakeMKV。
 
+**含 FLAC 的 MKV 也能拆集。** 桌面、WebUI 和命令行都会保留原始视频，按实际画面切点无损切分并校验 FLAC。跨集的文字字幕和蓝光 PGS 图形字幕会在下一集接着显示。Windows x64 可在「运行环境」安装所需工具。Linux 请在主机上安装 `flac` 和带 `mkvextract` 的 MKVToolNix，Docker 镜像已包含两者。详见[运行环境](docs/DEPENDENCIES.md)。
+
 ## 从源码运行
 
 准备当前稳定版 Rust、Node.js 22.18 或更新的 22.x 版本以及 npm。桌面版还需要对应平台的 [Tauri 2 构建环境](https://v2.tauri.app/start/prerequisites/)。以下两组命令都从仓库根目录开始。

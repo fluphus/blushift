@@ -69,6 +69,12 @@ const DRY_RUN_CYCLE_INTERVAL: Duration = Duration::from_millis(50);
 /// 单次扫描/长期运行共用的进程退出信号。
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 
+/// The CLI splitter shares these signal handlers. Its poll loop owns and reaps
+/// the child processes before temporary files are removed.
+pub(crate) fn stop_flag() -> &'static AtomicBool {
+    &STOP_REQUESTED
+}
+
 /// 是否已收到 SIGINT/SIGTERM（或 Windows 控制台控制事件）。
 pub fn stop_requested() -> bool {
     STOP_REQUESTED.load(Ordering::SeqCst)

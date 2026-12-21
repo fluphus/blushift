@@ -62,6 +62,7 @@ import { ChapterNameTable } from "./ChapterNameTable";
 import { ChapterTimelineSource, useChapterTimelineSource } from "./ChapterTimelineSource";
 import { useChapterEdits } from "../hooks/useChapterEdits";
 import { MkvToolSetup, useMkvTools, refreshToolStatus } from "./MkvToolSetup";
+import { mkvToolSourceLabel } from "../lib/mkvTools";
 import { formatBytes } from "../lib/format";
 import { useHostCapabilities } from "../lib/hostCapabilities";
 import {
@@ -762,9 +763,10 @@ export function ChapterOcrCard({
     validation.emptyIndices.length > 0 ||
     validation.tooLongIndices.length > 0 ||
     validation.controlCharIndices.length > 0;
-  const canApply = !embeddedScanError && heldPage === null && hasBoundMkv && scan !== null && activeCount > 0 && !hasInvalidNames &&
+  const writeAllowed = can("chapter_apply");
+  const canApply = writeAllowed && !embeddedScanError && heldPage === null && hasBoundMkv && scan !== null && activeCount > 0 && !hasInvalidNames &&
     !manualDisabled && !writeInFlight && !fileBusy;
-  const applyDisabledReason = fileBusy ?? (
+  const applyDisabledReason = !writeAllowed ? tr("当前仅可预览章节，无法写入 MKV。") : fileBusy ?? (
     embeddedScanError ? tr("请重新读取时间轴") : heldPage ? tr("请先决定是否使用这张选集菜单") : !hasBoundMkv
       ? tr("尚未选择目标 MKV，请先点击「选择 MKV…」指定文件")
       : activeCount === 0
@@ -1169,7 +1171,7 @@ export function ChapterOcrCard({
       if (!isCurrent(generation)) return;
       const raw = toErrorMessage(error);
       setApplyError(raw);
-      onNotify?.("error", tr("写入 MKV 失败"), describeChapterOcrError(raw) ?? raw);
+      onNotify?.("error", tr("写入 MKV 失败"), describeChapterOcrError(raw, isWebUi) ?? raw);
     } finally {
       if (mountedRef.current) {
         setWritingPaths((previous) => {
@@ -1180,11 +1182,11 @@ export function ChapterOcrCard({
       }
       finishAction(generation);
     }
-  }, [beginAction, boundMkvPath, canApply, finishAction, isCurrent, onNotify, rows]);
+  }, [beginAction, boundMkvPath, canApply, finishAction, isCurrent, isWebUi, onNotify, rows]);
 
   const renderError = (prefix: string, raw: string, readingEmbedded = false): ReactNode => {
     const code = chapterErrorCode(raw);
-    const hint = describeChapterScanError(raw, readingEmbedded);
+    const hint = describeChapterScanError(raw, readingEmbedded, isWebUi);
     return (
       <div className="chapter-ocr-error" role="alert">
         <div className="chapter-ocr-error-head">
@@ -1384,7 +1386,7 @@ export function ChapterOcrCard({
       )}
 
       {/* ── 提前告知 mkvpropedit：不要编辑完 34 章才发现无法写入 ───────────── */}
-      {toolStatus !== null && !toolStatus.available && (
+      {writeAllowed && toolStatus !== null && !toolStatus.available && (
         <div className="chapter-ocr-tool-warning" role="alert">
           <div className="chapter-ocr-tool-warning-text">
             <strong>{tr("写入章节名需要 MKVToolNix")}</strong>
@@ -1659,8 +1661,8 @@ export function ChapterOcrCard({
                       >
                         {toolStatus.toolPath ?? tr("（路径未知）")}
                       </span>
-                      {toolStatus.toolSourceLabel !== null && (
-                        <span className="badge neutral">{toolStatus.toolSourceLabel}</span>
+                      {(toolStatus.toolSource || toolStatus.toolSourceLabel) && (
+                        <span className="badge neutral">{mkvToolSourceLabel(toolStatus.toolSource, toolStatus.toolSourceLabel)}</span>
                       )}
                       {toolStatus.toolPath !== null && (
                         <MakemkvCopyButton text={toolStatus.toolPath} label={tr("mkvpropedit 路径")} />

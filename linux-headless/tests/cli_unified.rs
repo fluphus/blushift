@@ -407,7 +407,7 @@ fn schema_tools_paths_and_capabilities_use_shared_contracts() {
     assert_eq!(tools["ok"], true);
     assert_eq!(tools["executesTools"], false);
     let ids = tool_ids(&tools);
-    for expected in ["makemkvcon", "cyanrip", "flac", "mkvmerge", "mkvpropedit"] {
+    for expected in ["makemkvcon", "cyanrip", "flac", "mkvmerge", "mkvextract", "mkvpropedit"] {
         assert!(
             ids.contains(&expected),
             "tools missing `{expected}`: {ids:?}"
@@ -436,6 +436,8 @@ fn schema_tools_paths_and_capabilities_use_shared_contracts() {
     assert_eq!(capabilities["features"]["playback"], false);
     assert_eq!(capabilities["features"]["chapterTools"], true);
     assert_eq!(capabilities["features"]["mkvSplit"], true);
+    assert_eq!(capabilities["features"]["mkvSplitFlac"], true);
+    assert_eq!(capabilities["features"]["mkvSplitSubtitles"], true);
 }
 
 #[test]

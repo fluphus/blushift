@@ -105,7 +105,7 @@ Some external tools also need the corresponding SCSI generic node. Identify it u
 
 | Feature | Availability |
 | --- | --- |
-| MKV split and chapter edits | Debian MKVToolNix CLI, including `mkvmerge` and `mkvpropedit`. |
+| MKV split and chapter edits | Debian MKVToolNix CLI (`mkvmerge`, `mkvpropedit`, `mkvextract`) and `flac` for lossless audio cuts. Leave room for temporary files in the output mount. |
 | Audio CD | Debian `cyanrip`, `flac` and `metaflac`. Verify the drive offset before ripping. |
 | Video disc extraction and backup | Install [MakeMKV for Linux](https://www.makemkv.com/forum/viewtopic.php?f=3&t=224) separately under its license. Provide `makemkvcon` on the container PATH with its matching libraries in a private derived image. A host installation is invisible to the container. Verify discovery with `tools --json`. |
 | Local OCR and game backups | PaddleOCR models and redumper are optional downloads. See [OCR](CHAPTER-OCR.md), [PS1 / PS2](PS-DISC-WORKFLOW.md) and [PS3](PS3-WORKFLOW.md). Game backup commands run through the CLI. |

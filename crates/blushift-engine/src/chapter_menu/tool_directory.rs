@@ -11,7 +11,7 @@ use super::{coded, codes};
 use crate::deps::manifest::{mkvtoolnix_spec, unique_suffix};
 
 /// 只校验托管的固定版本。系统安装和用户自备工具允许使用其他版本。
-pub(super) fn verify_managed(
+pub(crate) fn verify_managed(
     path: &Path,
     roots: &[(PathBuf, super::apply::MkvpropeditSource)],
 ) -> Result<(), String> {

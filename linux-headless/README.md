@@ -22,8 +22,11 @@ dependency. Direct LAN HTTP and dry runs do not offer these controls. Add truste
 custom API roots to `BLUSHIFT_WEBUI_AI_BASE_URLS` (comma-separated). See the
 [WebUI guide](../docs/CHAPTER-OCR.md#webui) for the cache location and setup.
 
-The binary forwards every command to `blushift_engine::cli` and shares the exact
-JSON/exit-code contract with `blushift-cli` and the desktop `--headless` mode:
+Use `blushift-linux-headless` on a server or `blushift-cli` from a desktop
+installation. Both expose the same commands, JSON responses and exit codes.
+The desktop launcher `blushift --headless` starts the service, equivalent to
+`blushift-cli serve`. Use the companion `blushift-cli` executable to control
+that running service or to manage files directly.
 
 ```text
 serve [--config PATH] [--bind local|lan|public] [--port N] [--web-dir DIR] [--no-daemon] [--once] [--max-cycles N] [--dry-run] [--json]
@@ -87,7 +90,7 @@ tools | paths | capabilities | schema [--json]
 - For a single physical drive use `disc` (video) or `cd` (audio), not a daemon scan.
   `disc rip` and `disc backup` require an absolute output path; use an empty or new
   directory for `rip` and a new path for `backup`. They wait for completion and do not
-  request tray actions. A dry run validates the request, not drive or tool readiness.
+  request tray actions. A dry run checks the request structure. It leaves the drive and tools idle.
   See `schema --json` → `input_schemas.cd_rip_request` for CD examples. Network
   verification is opt-in for `cd rip`; CTDB repair requires explicit confirmation.
 - `disc titles --drive /dev/sr0 --json` returns an [offline disc guide](../docs/DISC-GUIDE.md).
@@ -143,7 +146,7 @@ platform paths payload. They are independent, even when both are `1`.
 
 ### From a title list to episode files
 
-The following examples use `jq` and the standalone Linux command. Substitute
+The examples below use a POSIX shell, `jq` and the standalone Linux command. Substitute
 `blushift-cli` on a desktop. Use an absolute path for each source and output.
 Run the commands on the machine that owns the files and the rip history.
 
@@ -182,7 +185,7 @@ means you need a split directory or explicit cuts. Inspect the plan and run
 
 ### Episode lookup and corrections
 
-Only the lookup commands contact the selected provider. Use `episodes search`
+The three lookup commands contact the selected provider. Matching runs locally. Use `episodes search`
 with the show name. For Bangumi, pick an anime or live-action result and add
 `--specials` to `episodes list` for specials. For TMDB, use `episodes seasons`
 to find the season number. Season 0 holds specials. TMDB can use its saved
@@ -233,7 +236,7 @@ A change to global settings can cancel pending work. Review `reviews[]` in
 `automation status` before using `automation resolve --review ID --title 2`
 or `--skip`. A submitted choice is queued for another disc check. Check status
 again for the actual outcome. `automation run` starts a manual request even
-with automatic jobs switched off. Prefer `cancel --drive DRIVE` for one drive.
+with automatic jobs switched off. Prefer `automation cancel --drive DRIVE` for one drive.
 
 ## 2. Tests
 

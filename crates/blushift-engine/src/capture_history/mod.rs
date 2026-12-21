@@ -535,6 +535,56 @@ pub struct CheckedCapture {
     pub available: Vec<bool>,
 }
 
+impl CheckedCapture {
+    /// Shared, receipt-bound input for chapter review and episode matching.
+    /// Never attach metadata to a file using list order or its basename.
+    pub(crate) fn verified_mkv(
+        &self,
+        index: usize,
+    ) -> Result<(&Output, Option<&DiscGuideMatch>), &'static str> {
+        let row = &self.record;
+        let file = row.files.get(index).ok_or("changed")?;
+        if row.mode != "mkv"
+            || !matches!(row.outcome.as_str(), "success" | "partial")
+            || self.available.get(index) != Some(&true)
+            || !Path::new(&file.path)
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("mkv"))
+        {
+            return Err("changed");
+        }
+        if row
+            .files
+            .iter()
+            .filter(|other| {
+                #[cfg(windows)]
+                {
+                    file.path.eq_ignore_ascii_case(&other.path)
+                }
+                #[cfg(not(windows))]
+                {
+                    file.path == other.path
+                }
+            })
+            .count()
+            != 1
+        {
+            return Err("duplicateFile");
+        }
+        let guide = file.metadata.as_ref().filter(|m| {
+            file.title_id == Some(m.title_id)
+                && row.title_ids.iter().filter(|&&id| id == m.title_id).count() == 1
+                && row
+                    .files
+                    .iter()
+                    .filter(|f| f.title_id == file.title_id)
+                    .count()
+                    == 1
+        });
+        Ok((file, guide))
+    }
+}
+
 /// A host check only accepts opaque job IDs or disc data. Never use a client
 /// supplied path here. Ordinary listing doesn't stat any output folders.
 pub fn check(query: CaptureQuery) -> Result<Option<CheckedCapture>, String> {
@@ -605,11 +655,30 @@ pub fn write_nfos(job_id: &str, entries: Vec<RecordedEpisode>) -> Result<Vec<Str
     write_nfos_in(&store::root(), job_id, entries)
 }
 
+pub(crate) fn preview_nfos(
+    job_id: &str,
+    entries: Vec<RecordedEpisode>,
+) -> Result<Vec<String>, String> {
+    episodes::preview_nfos(bound_episodes(&store::root(), job_id, entries)?)
+}
+
+pub(crate) fn valid_job_id(id: &str) -> bool {
+    store::key(id).is_ok()
+}
+
 fn write_nfos_in(
     root: &Path,
     job_id: &str,
     entries: Vec<RecordedEpisode>,
 ) -> Result<Vec<String>, String> {
+    episodes::write_nfos(bound_episodes(root, job_id, entries)?)
+}
+
+fn bound_episodes(
+    root: &Path,
+    job_id: &str,
+    entries: Vec<RecordedEpisode>,
+) -> Result<Vec<episodes::EpisodeEntry>, String> {
     const CHANGED: &str = "[CAPTURE_HISTORY_CHANGED] 抓取记录或文件已变化，请重新打开记录。";
     if entries.is_empty() || entries.len() > 512 || !store::directory(root).unwrap_or(false) {
         return Err(CHANGED.into());
@@ -649,7 +718,7 @@ fn write_nfos_in(
         }
         plan.push(entry.bind(path.to_owned()));
     }
-    episodes::write_nfos(plan)
+    Ok(plan)
 }
 
 pub fn forget(job_id: &str) -> Result<(), String> {

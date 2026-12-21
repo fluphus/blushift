@@ -22,6 +22,24 @@ On a Linux server, substitute `blushift-linux-headless`. The [CLI reference](../
 | [Host capabilities](../crates/blushift-core/src/capability.rs) | Availability by host and reasons for disabled operations |
 | [WebUI gateway](../crates/blushift-engine/src/webui/ipc.rs) | Allowed browser operations and server-side restrictions |
 
+## CLI and host operations
+
+The [worked example](../linux-headless/README.md#from-a-title-list-to-episode-files) uses the same commands on desktop and Linux. `schema --json` describes input and repeated flags. In `capabilities --json`, the CLI name and the corresponding host operations share a `cliCommand`. Check `requiresLocalWebUi` before connecting.
+
+| CLI | Shared operation | Input and result |
+| --- | --- | --- |
+| `disc titles`, `disc rip` | `disc_list_titles`, `makemkv_rip_start` | Choose one of `--drive` or `--source iso:PATH` / `file:DIR`. Pass the returned `guide.layoutKey` as `--expect-layout`. Stale selections fail before capture. |
+| `history`, `history check` | `capture_history_list`, `capture_history_check` | Supply a job ID or pass a query object on stdin with `--query -`. A disc query needs a strong `v1:` key. |
+| `chapter review` | Chapter scan, OCR and history check | `--job` and `--file-index` restore an unchanged MKV. Optional `--cut` values identify starts of new segments. `split.plan` is input to `split`. |
+| `episodes search`, `episodes seasons`, `episodes list` | `tmdb_tv_search`, `tmdb_tv_details`, `tmdb_tv_season`, `bgm_search`, `bgm_episodes` | Network lookups return provider attribution. Season discovery is specific to TMDB. |
+| `episodes match` | Local episode matching | Emits a draft with `entries`, `unmatched` and `skipped`. Require `complete` and review corrections before writing. |
+| `history write-nfos`, `history forget` | `capture_history_write_nfos`, `capture_history_forget` | Both accept `--dry-run`. Pass only the reviewed array to `--entries`. |
+| `automation status`, `automation settings` | `headless_status`, `headless_settings_get` | Includes `settingsRevision`. Webhook URLs are omitted from CLI output. |
+| `automation configure`, `automation policy` | `headless_settings_set` | Merge the patch or one policy into the live settings and submit the original revision. Use `--revision` to require the version you reviewed. Both accept `--dry-run`. |
+| `automation run`, `automation cancel`, `automation resolve` | `headless_run_now`, `headless_cancel`, `headless_resolve_review` | Operate on a running instance. Repeat `--title` to select multiple titles or use `--skip`. |
+
+Only `automation` requires a running local listener. Its queue, drive reservations and review IDs belong to that process. Use the same account and data directory as the host. The CLI observes the WebUI write policy and reads its token locally. Never pass a token on the command line.
+
 ## Desktop IPC
 
 Commands use snake_case names and camelCase argument keys. Prefer the typed wrappers in `app/src/lib/ipc.ts`. Treat filenames, titles and tool output as data. Use stable error codes for control flow, without parsing translated messages.

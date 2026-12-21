@@ -33,6 +33,7 @@ pub mod config;
 pub(crate) mod controller;
 pub(crate) mod eject;
 mod mkv;
+pub(crate) use mkv::smart_ids;
 mod policy;
 use self::policy::PolicyActions;
 mod review;

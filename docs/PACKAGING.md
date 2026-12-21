@@ -21,6 +21,8 @@ Run the following commands from the repository root. The default destination is 
 
 **Thin installer**
 
+The desktop and CLI each embed the offline catalog to support standalone use. The NSIS hook sets a 48 MiB LZMA dictionary so the solid archive can reuse repeated data across both binaries. Use full 7-Zip to inspect the archive and compare its extracted programs to the release binaries. The thin installer still has a 30 MiB limit.
+
 ```powershell
 powershell -NoProfile -File tools/packaging/package-thin.ps1
 ```

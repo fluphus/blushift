@@ -355,7 +355,8 @@ fn load_settings_for_state(env: &ProbeEnv, state: &ManagerState) -> LoadedSettin
     load_settings_locked(&path, state.active_token(&path))
 }
 
-fn read_settings(path: &Path) -> Result<Option<WebUiSettings>, String> {
+/// CLI 客户端仅读取正在运行服务的配置。缺失或损坏时绝不新建、轮换或修复令牌。
+pub(crate) fn read_settings(path: &Path) -> Result<Option<WebUiSettings>, String> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error)

@@ -53,6 +53,18 @@ pub(super) fn run_capabilities(args: &[String], context: &CliContext) -> CliOutc
         let registry_id = match name {
             "drives" => "disc_list_drives",
             "history" => "capture_history_list",
+            "history check" => "capture_history_check",
+            "history forget" => "capture_history_forget",
+            "history write-nfos" => "capture_history_write_nfos",
+            "automation settings" => "headless_settings_get",
+            "automation configure" => "headless_settings_set",
+            "automation status" => "headless_status",
+            "automation run" => "headless_run_now",
+            "automation cancel" => "headless_cancel",
+            "automation resolve" => "headless_resolve_review",
+            "episodes search" => "tmdb_tv_search",
+            "episodes seasons" => "tmdb_tv_details",
+            "episodes list" => "tmdb_tv_season",
             "disc probe" => "disc_probe_drive",
             "disc titles" => "disc_list_titles",
             "disc rip" => "makemkv_rip_start",
@@ -68,27 +80,40 @@ pub(super) fn run_capabilities(args: &[String], context: &CliContext) -> CliOutc
         let group = registered
             .and_then(|row| row["group"].as_str())
             .unwrap_or(match name {
-                "serve" | "daemon" => "headless",
+                "serve" | "daemon" | "automation policy" => "headless",
                 "chapter review" => "chapter",
+                "episodes match" => "metadata",
                 "ps probe" | "ps run" | "ps install-redumper" => "ps",
                 "ps3 probe" | "ps3 run" => "ps3",
                 _ => "app",
             });
         let row = json!({
             "id": id,
-            "group": group,
+            "group": if name.starts_with("episodes ") {"metadata"}else{group},
             "available": true,
             "cliCommand": name,
             "mutating": entry["mutating"],
-            "confirmRequired": (matches!(group, "ps" | "ps3") && entry["mutating"] == true) || registered.is_some_and(|row| row["confirmRequired"] == true),
+            "confirmRequired": name == "automation policy" || (matches!(group, "ps" | "ps3") && entry["mutating"] == true) || registered.is_some_and(|row| row["confirmRequired"] == true),
             "unavailableReason": null,
             "supportsDryRun": entry["supports_dry_run"],
             "supportsStdin": entry["supports_stdin"],
+            "requiresLocalWebUi": entry["requires_local_webui"] == true,
         });
         if registry_id != id {
             let mut alias = row.clone();
             alias["id"] = json!(registry_id);
+            alias["group"] = json!(group);
             commands.insert(registry_id.to_string(), alias);
+        }
+        if let Some(alias_id) = match name {
+            "episodes search" => Some("bgm_search"),
+            "episodes list" => Some("bgm_episodes"),
+            _ => None,
+        } {
+            let mut alias = row.clone();
+            alias["group"] = json!("bgm");
+            alias["id"] = json!(alias_id);
+            commands.insert(alias_id.to_string(), alias);
         }
         commands.insert(id, row);
     }
@@ -184,6 +209,27 @@ fn extend_schema(program: &str, schema: &mut Value) {
         )));
     }
     commands.extend(engine_commands(program));
+    commands.extend(super::control::schema(program));
+    let control_inputs: Vec<_> = commands
+        .iter()
+        .filter(|entry| {
+            matches!(
+                entry["name"].as_str(),
+                Some(
+                    "history check"
+                        | "history write-nfos"
+                        | "automation configure"
+                        | "episodes match"
+                )
+            )
+        })
+        .map(|entry| {
+            (
+                entry["name"].as_str().unwrap().replace([' ', '-'], "_"),
+                entry["input_schema"].clone(),
+            )
+        })
+        .collect();
     let cd_request_schema = commands
         .iter()
         .find(|entry| entry["name"] == "cd rip")
@@ -191,6 +237,9 @@ fn extend_schema(program: &str, schema: &mut Value) {
         .expect("CD rip request schema")
         .clone();
 
+    for (name, input) in control_inputs {
+        schema["input_schemas"][name] = input;
+    }
     schema["input_schemas"]["cd_rip_request"] = cd_request_schema;
     schema["input_schemas"]["ps_run_request"] = super::playstation::disc_input_schema();
     schema["input_schemas"]["ps3_run_request"] = super::playstation::input_schema();
@@ -219,7 +268,7 @@ fn engine_commands(program: &str) -> Vec<Value> {
         schema_command_entry(
             "drives",
             "drives [--json]",
-            "只读枚举操作系统报告的本机光驱和卷摘要，跳过直接 SCSI 查询和光盘内容探测。",
+            "只读枚举本机光驱、policyKey、可用的硬件身份和卷摘要。跳过直接 SCSI 查询和光盘内容探测。",
             false,
             false,
             false,

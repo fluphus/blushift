@@ -60,6 +60,23 @@ fn validate_selection(titles: &DiscTitlesDto, ids: &[u32], minimum: u32) -> Resu
     Ok(())
 }
 
+/// The CLI and the daemon must accept or reject an entire recommendation together.
+pub(crate) fn smart_ids(titles: &DiscTitlesDto, minimum: u32) -> Option<&[u32]> {
+    let guide = &titles.guide;
+    if guide.needs_review
+        || titles.salvaged
+        || titles.similar_long_titles.is_some()
+        || titles
+            .disc
+            .titles_count
+            .is_some_and(|count| count as usize != titles.titles.len())
+        || validate_selection(titles, &guide.recommended_ids, minimum).is_err()
+    {
+        return None;
+    }
+    Some(&guide.recommended_ids)
+}
+
 pub(super) fn decide(
     settings: &HeadlessSettings,
     policy: DrivePolicy,
@@ -89,18 +106,10 @@ pub(super) fn decide(
     let minimum = settings.min_length_seconds;
     let (ids, all) = match policy.scope(settings) {
         MkvScope::Smart => {
-            // 分集是一个整体。任一推荐缺失、过短或无法确认时，都应交给用户选择。
-            if guide.needs_review
-                || titles.salvaged
-                || titles
-                    .disc
-                    .titles_count
-                    .is_some_and(|count| count as usize != titles.titles.len())
-                || validate_selection(titles, &guide.recommended_ids, minimum).is_err()
-            {
+            let Some(ids) = smart_ids(titles, minimum) else {
                 return Ok(Decision::Review(ReviewReason::Ambiguous));
-            }
-            (guide.recommended_ids.clone(), false)
+            };
+            (ids.to_vec(), false)
         }
         MkvScope::Main => {
             let entries: Vec<_> = titles

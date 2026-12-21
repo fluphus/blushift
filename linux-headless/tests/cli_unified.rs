@@ -121,7 +121,10 @@ fn help_lists_the_entire_unified_command_surface() {
         "chapter ocr --image",
         "chapter ai-models",
         "chapter ai-ocr",
-        "chapter review --source",
+        "chapter review (--source",
+        "--file-index",
+        "automation resolve",
+        "history write-nfos",
         "chapter ocr-status",
         "split",
         "config",
@@ -185,6 +188,22 @@ fn help_composes_with_json_for_the_unified_commands() {
         (&["daemon"], "daemon"),
         (&["drives"], "drives"),
         (&["history"], "history"),
+        (&["history", "check"], "history check"),
+        (&["history", "write-nfos"], "history write-nfos"),
+        (&["history", "forget"], "history forget"),
+        (&["episodes"], "episodes"),
+        (&["episodes", "search"], "episodes search"),
+        (&["episodes", "seasons"], "episodes seasons"),
+        (&["episodes", "list"], "episodes list"),
+        (&["episodes", "match"], "episodes match"),
+        (&["automation"], "automation"),
+        (&["automation", "settings"], "automation settings"),
+        (&["automation", "configure"], "automation configure"),
+        (&["automation", "policy"], "automation policy"),
+        (&["automation", "status"], "automation status"),
+        (&["automation", "resolve"], "automation resolve"),
+        (&["automation", "run"], "automation run"),
+        (&["automation", "cancel"], "automation cancel"),
         (&["disc"], "disc"),
         (&["disc", "probe"], "disc probe"),
         (&["disc", "titles"], "disc titles"),
@@ -458,6 +477,20 @@ fn schema_and_capabilities_cover_the_same_invocations() {
         ("daemon", true, true, false),
         ("drives", false, false, false),
         ("history", false, false, false),
+        ("history check", false, false, true),
+        ("history write-nfos", true, true, true),
+        ("history forget", true, true, false),
+        ("episodes search", false, false, false),
+        ("episodes seasons", false, false, false),
+        ("episodes list", false, false, false),
+        ("episodes match", false, false, true),
+        ("automation settings", false, false, false),
+        ("automation configure", true, true, true),
+        ("automation policy", true, true, false),
+        ("automation status", false, false, false),
+        ("automation run", true, false, false),
+        ("automation cancel", true, false, false),
+        ("automation resolve", true, false, false),
         ("disc probe", false, false, false),
         ("disc titles", false, false, false),
         ("disc rip", true, true, false),
@@ -505,8 +538,17 @@ fn schema_and_capabilities_cover_the_same_invocations() {
     }
     for (name, option) in [
         ("disc probe", "--drive"),
-        ("disc titles", "--drive"),
-        ("disc rip", "--drive"),
+        ("episodes search", "--keyword"),
+        ("episodes search", "--provider"),
+        ("episodes list", "--provider"),
+        ("episodes seasons", "--id"),
+        ("episodes match", "--show"),
+        ("episodes match", "--season"),
+        ("episodes match", "--job"),
+        ("automation run", "--drive"),
+        ("automation policy", "--key"),
+        ("automation resolve", "--review"),
+        ("automation configure", "--patch"),
         ("disc rip", "--output"),
         ("disc backup", "--drive"),
         ("disc backup", "--output"),
@@ -517,10 +559,72 @@ fn schema_and_capabilities_cover_the_same_invocations() {
         ("ps3 run", "--request"),
         ("chapter ocr", "--image"),
         ("chapter ocr", "--count"),
-        ("chapter review", "--source"),
-        ("chapter review", "--image"),
+        ("history write-nfos", "--entries"),
+        ("history forget", "--job"),
     ] {
         assert_eq!(flag(name, option).unwrap()["required"], true);
+    }
+    for name in ["disc titles", "disc rip"] {
+        assert_eq!(
+            find(name)["exactly_one_of"],
+            json!([["--drive", "--source"]])
+        );
+        for opt in ["--drive", "--source"] {
+            assert_eq!(flag(name, opt).unwrap()["required"], false);
+        }
+    }
+    assert!(flag("disc rip", "--expect-layout").is_some());
+    for opt in [
+        "--source",
+        "--image",
+        "--job",
+        "--file-index",
+        "--cut",
+        "--split-dir",
+    ] {
+        assert_eq!(flag("chapter review", opt).unwrap()["required"], false);
+    }
+    assert_eq!(
+        flag("episodes match", "--assign").unwrap()["repeatable"],
+        true
+    );
+    for name in ["episodes search", "episodes seasons", "episodes list"] {
+        assert_eq!(find(name)["network"], true);
+        assert!(flag(name, "--api-key").is_none());
+        assert!(flag(name, "--api-key-env").is_some());
+    }
+    for name in [
+        "episodes match",
+        "history check",
+        "history write-nfos",
+        "automation configure",
+    ] {
+        let id = name.replace([' ', '-'], "_");
+        assert!(find(name)["input_schema"].is_object());
+        assert_eq!(schema["input_schemas"][id], find(name)["input_schema"]);
+    }
+    for (id, invocation) in [
+        ("capture_history_check", "history check"),
+        ("capture_history_write_nfos", "history write-nfos"),
+        ("capture_history_forget", "history forget"),
+        ("episodes_match", "episodes match"),
+        ("tmdb_tv_search", "episodes search"),
+        ("tmdb_tv_details", "episodes seasons"),
+        ("tmdb_tv_season", "episodes list"),
+        ("bgm_search", "episodes search"),
+        ("bgm_episodes", "episodes list"),
+        ("headless_status", "automation status"),
+        ("headless_settings_get", "automation settings"),
+        ("headless_settings_set", "automation configure"),
+        ("headless_resolve_review", "automation resolve"),
+        ("headless_run_now", "automation run"),
+        ("headless_cancel", "automation cancel"),
+    ] {
+        assert_eq!(availability[id]["cliCommand"], invocation);
+        assert_eq!(
+            availability[id]["requiresLocalWebUi"],
+            invocation.starts_with("automation ")
+        );
     }
     assert!(flag("chapter review", "--output").is_none());
     for option in ["--image", "--page-start"] {
@@ -612,7 +716,7 @@ fn schema_and_capabilities_cover_the_same_invocations() {
 }
 
 #[test]
-fn physical_disc_export_plans_require_drive_and_do_not_create_output() {
+fn physical_disc_export_plans_require_a_source_and_do_not_create_output() {
     let root = temp_root("disc-dry-run");
     let output = root.join("unused");
     let drive = if cfg!(windows) { "Z:" } else { "/dev/sr10" };
@@ -660,7 +764,30 @@ fn physical_disc_export_plans_require_drive_and_do_not_create_output() {
     let value = json_outcome(&smart);
     assert_eq!(value["plan"]["selection"], "smart");
     assert_eq!(value["plan"]["title_ids"], json!([]));
+    let key = format!("v1:{}", "a".repeat(64));
+    let weak = format!("weak:{}", "b".repeat(64));
+    for expected in [&key, &weak] {
+        let mut pinned = args.to_vec();
+        pinned.extend(["--expect-layout", expected]);
+        let result = run(&pinned);
+        assert_eq!(result.exit_code, cli::EXIT_OK);
+        assert_eq!(
+            json_outcome(&result)["plan"]["expectedLayoutKey"],
+            expected.as_str()
+        );
+        for prefix in ["iso", "file"] {
+            let spec = format!("{prefix}:{}", root.join("disc").display());
+            let mut local = pinned.clone();
+            local[2] = "--source";
+            local[3] = &spec;
+            let planned = run(&local);
+            assert_eq!(planned.exit_code, cli::EXIT_OK, "{}", planned.stderr);
+            assert_eq!(json_outcome(&planned)["plan"]["source"], spec);
+        }
+    }
     for conflict in [
+        &["--expect-layout", "v1:short"][..],
+        &["--source", "file:relative"],
         &["--all"][..],
         &["--title", "3"],
         &["--title", "smart"],
@@ -714,6 +841,187 @@ fn history_reads_only_the_local_index_after_restart() {
         run(&["history", "--file", "other", "--json"]).exit_code,
         cli::EXIT_USAGE
     );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn control_help_is_json_even_when_the_flag_precedes_a_subcommand() {
+    for group in ["automation", "episodes"] {
+        let value = json_outcome(&run(&[group, "--json"]));
+        assert_eq!(value["command"], group);
+        assert!(value["help"].as_str().unwrap().contains(group));
+    }
+    for (group, sub) in [
+        ("automation", "resolve"),
+        ("episodes", "match"),
+        ("history", "forget"),
+    ] {
+        let first = json_outcome(&run(&[group, "--json", sub, "--help"]));
+        assert_eq!(first, json_outcome(&run(&[group, sub, "--help", "--json"])));
+    }
+}
+
+#[test]
+fn history_and_service_controls_fail_closed_before_reading_private_files() {
+    let id = "0".repeat(32);
+    for opts in [
+        &["history", "forget", "--job", "../../data"][..],
+        &["history", "check", "--query", "-", "--job", "bd-42"],
+        &["history", "check", "--query", "-"],
+        &["history", "write-nfos", "--job", "bd-42", "--entries", "-"],
+        &[
+            "automation",
+            "policy",
+            "--key",
+            "slot:sr36",
+            "--mode",
+            "smart",
+        ],
+        &["automation", "policy", "--key", "slot:F", "--mode", "guess"],
+        &[
+            "automation",
+            "resolve",
+            "--review",
+            &id,
+            "--title",
+            "1",
+            "--title",
+            "1",
+        ],
+        &[
+            "automation",
+            "resolve",
+            "--review",
+            &id,
+            "--title",
+            "0",
+            "--skip",
+        ],
+        &["automation", "resolve", "--review", &id],
+        &["automation", "resolve", "--review", "not-an-id", "--skip"],
+        &["automation", "configure", "--patch", "-"],
+        &["automation", "status", "--port", "80"],
+        &["automation", "status", "--token", "synthetic-private"],
+        &["automation", "cancel"],
+        &["automation", "cancel", "--drive", "F", "--all"],
+        &[
+            "episodes",
+            "search",
+            "--provider",
+            "audio",
+            "--keyword",
+            "Demo",
+        ],
+        &[
+            "episodes",
+            "search",
+            "--provider",
+            "tmdb",
+            "--keyword",
+            "Demo",
+            "--api-key",
+            "synthetic-private",
+        ],
+        &[
+            "episodes",
+            "search",
+            "--provider",
+            "bangumi",
+            "--keyword",
+            "Demo",
+            "--type",
+            "music",
+        ],
+        &["episodes", "list", "--provider", "tmdb", "--id", "1"],
+        &[
+            "episodes",
+            "list",
+            "--provider",
+            "tmdb",
+            "--id",
+            "1",
+            "--season",
+            "201",
+        ],
+        &[
+            "episodes",
+            "list",
+            "--provider",
+            "bangumi",
+            "--id",
+            "1",
+            "--season",
+            "1",
+        ],
+        &["episodes", "seasons", "--id", "0"],
+        &[
+            "episodes",
+            "seasons",
+            "--id",
+            "1",
+            "--api-key-env",
+            "synthetic-private",
+        ],
+        &[
+            "episodes",
+            "match",
+            "--job",
+            "bd-42",
+            "--show",
+            "Series",
+            "--season",
+            "1",
+            "--catalog",
+            "-",
+        ],
+        &[
+            "episodes", "match", "--job", "bd-42", "--show", "Series", "--season", "1", "--assign",
+            "0=0",
+        ],
+        &[
+            "episodes", "match", "--job", "bd-42", "--show", "Series", "--season", "1", "--assign",
+            "0=skip", "--assign", "0=1",
+        ],
+        &["automation", "run", "--drive", "invalid"],
+        &["chapter", "review", "--job", "bd-42"],
+        &["chapter", "review", "--source", "demo.mkv", "--cut", "2"],
+    ] {
+        let mut args = opts.to_vec();
+        args.push("--json");
+        let out = run_stdin(&args, r#"{"path":"synthetic-private"}"#);
+        assert_eq!(out.exit_code, cli::EXIT_USAGE, "{opts:?} {}", out.stderr);
+        assert_eq!(json_outcome(&out)["error"]["code"], "CLI_INVALID_ARGUMENT");
+        assert!(
+            !out.stdout.contains("synthetic-private") && !out.stderr.contains("synthetic-private")
+        );
+    }
+    let root = temp_root("no-webui");
+    let settings = root.join("Blushift").join("webui-settings.json");
+    let status = || {
+        Command::new(bin())
+            .env("XDG_DATA_HOME", &root)
+            .env("LOCALAPPDATA", &root)
+            .env("HOME", &root)
+            .env("USERPROFILE", &root)
+            .args(["automation", "status", "--json"])
+            .output()
+            .unwrap()
+    };
+    let out = status();
+    assert_eq!(out.status.code(), Some(cli::EXIT_SOURCE));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["error"]["code"],
+        "WEBUI_SETTINGS_UNAVAILABLE"
+    );
+    assert!(!settings.exists());
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let broken = br#"{"token":"synthetic-private","port":"invalid"}"#;
+    std::fs::write(&settings, broken).unwrap();
+    let out = status();
+    assert_eq!(out.status.code(), Some(cli::EXIT_SOURCE));
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("synthetic-private"));
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("synthetic-private"));
+    assert_eq!(std::fs::read(settings).unwrap(), broken);
     std::fs::remove_dir_all(root).unwrap();
 }
 

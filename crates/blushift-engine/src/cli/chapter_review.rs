@@ -14,17 +14,26 @@ use super::{
 };
 use crate::chapter_menu::{self, ChapterCandidateDto, ocr as image_ocr};
 
-pub(super) const USAGE: &str = "chapter review --source PATH [--mpls ID] --image PATH [--page-start N] [--image PATH [--page-start N] ...] [--engine auto|windows|paddle|manual] [--language TAG] [--order row-ltr|row-rtl|column-ltr|column-rtl] [--json]";
+mod guide;
+
+pub(super) const USAGE: &str = "chapter review (--source PATH [--mpls ID] | --job ID --file-index N) [--image PATH [--page-start N] ...] [--split-dir DIR [--cut N ...]] [--engine auto|windows|paddle|manual] [--language TAG] [--order row-ltr|row-rtl|column-ltr|column-rtl] [--json]";
 const COMMAND: &str = "chapter review";
 const MAX_PAGES: usize = 32;
 const DESCRIPTION: &str =
-    "按 MPLS 或 MKV 内嵌章节的起点合并菜单截图。返回原图路径和待核对的草稿，不生成文件，不写 MKV。";
+    "按实际章点核对内嵌名、截图和抓取记录中的盘表章名。可预览分集切点，绝不改写 MKV 或创建目录。";
 const PAGE_START: &str = "指定前一张图的本地第 1 项对应的全片章号（从 1 开始）。全片连续编号无需指定；每页重新编号或后续无编号页请指定。";
 const NEXT_STEP: &str = "对照 pages[].imagePath 核对标题，保留 draft 中的 startNs，另组 {\"chapters\":[{\"name\":\"…\",\"startNs\":0},…]}，通过 stdin 交给 chapter apply --mkv TARGET.mkv --chapters - --dry-run --json。";
 
 pub(super) fn schema(program: &str) -> Value {
-    let mut image = schema_flag("--image", true, "path", "菜单截图，按页提供，最多 32 张");
+    let mut image = schema_flag("--image", false, "path", "菜单截图，按页提供，最多 32 张");
     let mut start = schema_flag("--page-start", false, "integer", PAGE_START);
+    let mut cut = schema_flag(
+        "--cut",
+        false,
+        "integer",
+        "从指定章号开始下一段（1 基，可重复）。须提供 --split-dir。",
+    );
+    cut["repeatable"] = json!(true);
     image["repeatable"] = json!(true);
     start["repeatable"] = json!(true);
     schema_command_entry(
@@ -37,7 +46,7 @@ pub(super) fn schema(program: &str) -> Value {
         vec![
             schema_flag(
                 "--source",
-                true,
+                false,
                 "path",
                 "与 chapter scan 相同的 MPLS、BDMV 目录、ISO 或 MKV 来源",
             ),
@@ -47,6 +56,25 @@ pub(super) fn schema(program: &str) -> Value {
                 "string",
                 "指定播放列表编号，避免自动选择其他标题",
             ),
+            schema_flag(
+                "--job",
+                false,
+                "string",
+                "抓取记录 jobId。与 --file-index 一起代替 --source。",
+            ),
+            schema_flag(
+                "--file-index",
+                false,
+                "integer",
+                "history check 返回的文件下标（从 0 开始）。",
+            ),
+            schema_flag(
+                "--split-dir",
+                false,
+                "path",
+                "按 MKV 真实章点构造 split.plan，交给 split --plan - --dry-run 核对。",
+            ),
+            cut,
             image,
             start,
             schema_flag(
@@ -66,6 +94,10 @@ pub(super) fn schema(program: &str) -> Value {
             schema_flag("--help", false, "boolean", "显示帮助并退出"),
         ],
         vec![
+            format!("{program} chapter review --job bd-42 --file-index 0 --json"),
+            format!(
+                "{program} chapter review --source /media/show.mkv --split-dir /media/episodes --cut 6 --json"
+            ),
             format!(
                 "{program} chapter review --source 00001.mpls --image p1.png --image p2.png --json"
             ),
@@ -84,6 +116,10 @@ struct PageInput {
 #[derive(Default)]
 struct Options {
     source: Option<String>,
+    job: Option<String>,
+    file_index: Option<usize>,
+    split_dir: Option<String>,
+    cuts: Vec<usize>,
     mpls: Option<String>,
     pages: Vec<PageInput>,
     engine: Option<String>,
@@ -134,6 +170,24 @@ fn parse(args: &[String]) -> Result<Options, String> {
                             .ok_or("--page-start 必须是从 1 开始的章号")?;
                         page.start = Some(start);
                     }
+                    "job" => ocr::set_once(&mut options.job, value()?, name)?,
+                    "split-dir" => ocr::set_once(&mut options.split_dir, value()?, name)?,
+                    "file-index" => {
+                        let id = value()?
+                            .parse::<usize>()
+                            .map_err(|_| "--file-index 必须是非负整数")?;
+                        if options.file_index.replace(id).is_some() {
+                            return Err("--file-index 不能重复".into());
+                        }
+                    }
+                    "cut" => {
+                        let n = value()?
+                            .parse::<usize>()
+                            .ok()
+                            .filter(|&n| n > 1)
+                            .ok_or("--cut 需要大于 1 的起始章号")?;
+                        options.cuts.push(n);
+                    }
                     "source" => ocr::set_once(&mut options.source, value()?, name)?,
                     "mpls" => ocr::set_once(&mut options.mpls, value()?, name)?,
                     "engine" => ocr::set_once(&mut options.engine, value()?, name)?,
@@ -159,18 +213,25 @@ pub(super) fn run(program: &str, args: &[String]) -> CliOutcome {
         return ocr::help_outcome(
             options.json,
             format!(
-                "{program} {USAGE}\n{DESCRIPTION}\n--image 可重复，最多 {MAX_PAGES} 张。\n--page-start {PAGE_START}\n--order {}\n--engine manual 仅核对图片和时间，不执行 OCR。\n{NEXT_STEP}\n",
+                "{program} {USAGE}\n{DESCRIPTION}\n--job 与 --file-index（从 0 开始）一起代替 --source。\n--split-dir 只生成计划。--cut 指定下一集起始章（从 1 开始，可重复）。\n--image 可重复，最多 {MAX_PAGES} 张。\n--page-start {PAGE_START}\n--order {}\n--engine manual 仅核对图片和时间，不执行 OCR。\n{NEXT_STEP}\n",
                 ocr::ORDER_HELP
             ),
             COMMAND,
             schema(program),
         );
     }
-    let Some(source) = &options.source else {
-        return invalid("必须提供 --source");
-    };
-    if options.pages.is_empty() {
-        return invalid("必须提供至少一张 --image");
+    match (&options.source, &options.job, options.file_index) {
+        (Some(_), None, None) => {}
+        (None, Some(_), Some(_)) if options.mpls.is_none() => {}
+        _ => return invalid("请提供 --source，或同时指定 --job 与 --file-index"),
+    }
+    if !options.cuts.is_empty() && options.split_dir.is_none() {
+        return invalid("--cut 需要 --split-dir");
+    }
+    if options.pages.is_empty()
+        && (options.engine.is_some() || options.language.is_some() || options.order.is_some())
+    {
+        return invalid("使用 OCR 选项时还需要 --image");
     }
     let engine = options.engine.as_deref().unwrap_or("auto");
     if !matches!(engine, "auto" | "windows" | "paddle" | "manual") {
@@ -179,7 +240,7 @@ pub(super) fn run(program: &str, args: &[String]) -> CliOutcome {
     if engine == "manual" && (options.language.is_some() || options.order.is_some()) {
         return invalid("--engine manual 不接受 --language 或 --order");
     }
-    match review(source, engine, &options) {
+    match review(engine, &options) {
         Err((code, message)) => command_failure(program, COMMAND, options.json, code, &message),
         Ok(report) if options.json => CliOutcome::ok(pretty_json(&report)),
         Ok(report) => {
@@ -215,6 +276,18 @@ pub(super) fn run(program: &str, args: &[String]) -> CliOutcome {
                 text.push_str(&format!(
                     "{}  {} ns  {title}\n",
                     row["number"], row["startNs"]
+                ));
+            }
+            if let Some(cuts) = report["split"]["suggestedCuts"].as_array() {
+                text.push_str(&format!(
+                    "建议从以下章号开始下一集（从 1 开始）：{}\n",
+                    json!(cuts)
+                ));
+            }
+            if let Some(parts) = report["split"]["plan"]["segments"].as_array() {
+                text.push_str(&format!(
+                    "预览分成 {} 段，尚未导出。用 --json 查看 split.plan。\n",
+                    parts.len()
                 ));
             }
             for warning in report["warnings"]
@@ -412,8 +485,18 @@ fn draft_row(index: usize, start: u64, candidates: &[Evidence]) -> Value {
     json!({"number":index+1, "startNs":start, "status":status, "name":name, "candidates":candidates})
 }
 
-fn review(source: &str, engine: &str, options: &Options) -> Result<Value, Failure> {
-    let scan = super::scan_chapters(source, options.mpls.as_deref())
+fn review(engine: &str, options: &Options) -> Result<Value, Failure> {
+    let (source, item) = match (&options.job, options.file_index) {
+        (Some(job), Some(index)) => guide::recording(job, index)?,
+        _ => (
+            options
+                .source
+                .clone()
+                .ok_or_else(|| guide::invalid("缺少 --source"))?,
+            None,
+        ),
+    };
+    let scan = super::scan_chapters(&source, options.mpls.as_deref())
         .map_err(|message| (chapter_error_code(&message), message))?;
     let starts: Vec<_> = scan.chapters.iter().map(|mark| mark.start_ns).collect();
     image_ocr::validate_count(starts.len()).map_err(ocr_failure)?;
@@ -439,6 +522,9 @@ fn review(source: &str, engine: &str, options: &Options) -> Result<Value, Failur
             ),
         ));
     }
+    if scan.timestamp_source != "mkv" && options.split_dir.is_some() {
+        return Err(guide::invalid("--split-dir 需要本地 MKV"));
+    }
     let mut warnings = scan.warnings;
     if scan.auto_selected && scan.candidates.len() > 1 {
         warnings.push("已自动选择播放列表，请核对标题；可用 --mpls 指定。".to_owned());
@@ -456,13 +542,31 @@ fn review(source: &str, engine: &str, options: &Options) -> Result<Value, Failur
             })?;
         pages.push(page);
     }
-    let draft: Vec<_> = starts
+    let mut draft: Vec<_> = starts
         .iter()
         .enumerate()
         .map(|(index, &start)| draft_row(index, start, &slots[index]))
         .collect();
+    let names = item
+        .as_ref()
+        .map(|m| m.chapter_names.as_slice())
+        .unwrap_or_default();
+    guide::fill_names(&mut draft, &scan.embedded_names, names);
+    let split = if scan.timestamp_source == "mkv" {
+        guide::split_suggestions(
+            &scan.playlist_path,
+            &starts,
+            scan.total_duration_ns,
+            item.as_ref(),
+            options,
+            &mut warnings,
+        )?
+    } else {
+        Value::Null
+    };
     Ok(json!({
         "ok":true, "schema_version":REPORT_SCHEMA_VERSION, "command":COMMAND,
+        "jobId":options.job, "fileIndex":options.file_index, "guide":item, "split":split,
         "playlistId":scan.playlist_id, "playlistPath":scan.playlist_path, "timestampSource":scan.timestamp_source,
         "embeddedNames":scan.embedded_names,
         "chapterCount":draft.len(), "pageCount":pages.len(), "requiresConfirmation":true,

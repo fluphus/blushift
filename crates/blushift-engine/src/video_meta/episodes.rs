@@ -130,29 +130,7 @@ fn nfo_path(path: &Path) -> Result<PathBuf, String> {
 
 /// 先完整校验批次，再逐文件独占新建。遇到同名文件或并发写入时保留已有内容。
 pub fn write_nfos(entries: Vec<EpisodeEntry>) -> Result<Vec<String>, String> {
-    if entries.is_empty() || entries.len() > 512 {
-        return Err("[EPISODE_INVALID] 每批可写入 1 到 512 集。".into());
-    }
-    let mut paths = HashSet::new();
-    let mut numbers = HashSet::new();
-    let mut plan = Vec::with_capacity(entries.len());
-    for entry in &entries {
-        let path = nfo_path(&entry.path)?;
-        let key = path.to_string_lossy();
-        #[cfg(windows)]
-        let key = key.to_lowercase();
-        if !paths.insert(key.to_string()) || !numbers.insert((entry.season, entry.episode)) {
-            return Err("[EPISODE_CONFLICT] 同一个文件或集号出现多次，请重新匹配。".into());
-        }
-        if fs::symlink_metadata(&path).is_ok() {
-            return Err(format!(
-                "[EPISODE_EXISTS] {} 已存在。请跳过此文件或先移走原 NFO。",
-                entry.path.with_extension("nfo").display()
-            ));
-        }
-        plan.push((path, nfo_xml(entry)?));
-    }
-
+    let plan = validated_plan(&entries)?;
     let mut written = Vec::new();
     for ((path, xml), entry) in plan.into_iter().zip(entries) {
         let display = entry.path.with_extension("nfo").display().to_string();
@@ -171,6 +149,40 @@ pub fn write_nfos(entries: Vec<EpisodeEntry>) -> Result<Vec<String>, String> {
         written.push(display);
     }
     Ok(written)
+}
+
+pub(crate) fn preview_nfos(entries: Vec<EpisodeEntry>) -> Result<Vec<String>, String> {
+    validated_plan(&entries)?;
+    Ok(entries
+        .iter()
+        .map(|e| e.path.with_extension("nfo").display().to_string())
+        .collect())
+}
+
+fn validated_plan(entries: &[EpisodeEntry]) -> Result<Vec<(PathBuf, String)>, String> {
+    if entries.is_empty() || entries.len() > 512 {
+        return Err("[EPISODE_INVALID] 每批可写入 1 到 512 集。".into());
+    }
+    let mut paths = HashSet::new();
+    let mut numbers = HashSet::new();
+    let mut plan = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let path = nfo_path(&entry.path)?;
+        let key = path.to_string_lossy();
+        #[cfg(windows)]
+        let key = key.to_lowercase();
+        if !paths.insert(key.to_string()) || !numbers.insert((entry.season, entry.episode)) {
+            return Err("[EPISODE_CONFLICT] 同一个文件或集号出现多次，请重新匹配。".into());
+        }
+        if fs::symlink_metadata(&path).is_ok() {
+            return Err(format!(
+                "[EPISODE_EXISTS] {} 已存在。请跳过此文件或先移走原 NFO。",
+                entry.path.with_extension("nfo").display()
+            ));
+        }
+        plan.push((path, nfo_xml(entry)?));
+    }
+    Ok(plan)
 }
 
 #[cfg(test)]

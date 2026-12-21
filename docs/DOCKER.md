@@ -76,10 +76,12 @@ If the service keeps restarting, check `docker compose logs --tail=30 blushift`.
 docker compose exec -T blushift blushift-linux-headless paths --json
 docker compose exec -T blushift blushift-linux-headless tools --json
 docker compose exec -T blushift blushift-linux-headless capabilities --json
+docker compose exec -T blushift blushift-linux-headless automation status --json
+docker compose exec -T blushift blushift-linux-headless history --json
 docker compose run --rm --no-deps blushift --version
 ```
 
-The image entrypoint accepts CLI arguments directly. Use `exec` for the running service or `run --rm` for a one-off command. Separate containers have separate drive locks. Avoid two jobs on the same drive or output path.
+Use [automation commands](../linux-headless/README.md#control-a-running-instance) inside the running container with `docker compose exec -T`. They use the server's own loopback interface and data directory. The image entrypoint accepts CLI arguments directly. Use `exec` for the running service or `run --rm` for a one-off command. Separate containers have separate drive locks. Avoid two jobs on the same drive or output path.
 
 To enable automatic processing, first review the [automation settings and dry run](LINUX-HEADLESS.md#automatic-jobs), including output paths, free space and eject actions. Remove `--no-daemon` by overriding the full Compose `command` with `["serve", "--bind", "lan", "--port", "17890"]`. The automation settings must also enable jobs. If the page shows **Manual mode**, saved preferences alone cannot trigger insertions. Check the Compose command, recreate the service and refresh the status.
 

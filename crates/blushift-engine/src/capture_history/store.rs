@@ -22,7 +22,7 @@ pub(super) fn regular_file(path: &Path) -> bool {
     path.symlink_metadata().is_ok_and(|m| m.is_file())
 }
 
-fn key(job: &str) -> io::Result<String> {
+pub(super) fn key(job: &str) -> io::Result<String> {
     if job.is_empty()
         || job.len() > 128
         || !job.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')

@@ -3978,14 +3978,16 @@ pub fn tmdb_apply(
 }
 
 /// `tmdb_tv_search` 的阻塞实现（用户显式触发；不下载封面，轻量快速）。
-fn tv_search_blocking(
+pub(crate) fn tv_search_blocking(
     keyword: &str,
     year: Option<u32>,
     language: Option<&str>,
+    explicit_key: Option<&str>,
 ) -> Result<TmdbTvSearchDto, String> {
     let env = ProbeEnv::from_process();
     let language = resolve_language(&env, language).map_err(|error| error.to_string())?;
-    let (key, mut warnings) = resolve_api_key(&env, None).map_err(|error| error.to_string())?;
+    let (key, mut warnings) =
+        resolve_api_key(&env, explicit_key).map_err(|error| error.to_string())?;
     let never_cancelled = || false;
     let gate = HttpGate::new(&never_cancelled, Some(tmdb_deadline()));
     let mut dto = tmdb_client()
@@ -3997,13 +3999,15 @@ fn tv_search_blocking(
 }
 
 /// `tmdb_tv_details` 的阻塞实现（季列表；无封面下载）。
-fn tv_details_blocking(
+pub(crate) fn tv_details_blocking(
     tv_id: u32,
     language: Option<&str>,
+    explicit_key: Option<&str>,
 ) -> Result<TmdbTvDetailsDto, String> {
     let env = ProbeEnv::from_process();
     let language = resolve_language(&env, language).map_err(|error| error.to_string())?;
-    let (key, mut warnings) = resolve_api_key(&env, None).map_err(|error| error.to_string())?;
+    let (key, mut warnings) =
+        resolve_api_key(&env, explicit_key).map_err(|error| error.to_string())?;
     let never_cancelled = || false;
     let gate = HttpGate::new(&never_cancelled, Some(tmdb_deadline()));
     let mut dto = tmdb_client()
@@ -4015,14 +4019,16 @@ fn tv_details_blocking(
 }
 
 /// `tmdb_tv_season` 的阻塞实现（单季集列表；无封面下载）。
-fn tv_season_blocking(
+pub(crate) fn tv_season_blocking(
     tv_id: u32,
     season_number: u32,
     language: Option<&str>,
+    explicit_key: Option<&str>,
 ) -> Result<TmdbTvSeasonDto, String> {
     let env = ProbeEnv::from_process();
     let language = resolve_language(&env, language).map_err(|error| error.to_string())?;
-    let (key, mut warnings) = resolve_api_key(&env, None).map_err(|error| error.to_string())?;
+    let (key, mut warnings) =
+        resolve_api_key(&env, explicit_key).map_err(|error| error.to_string())?;
     let never_cancelled = || false;
     let gate = HttpGate::new(&never_cancelled, Some(tmdb_deadline()));
     let mut dto = tmdb_client()
@@ -4049,7 +4055,7 @@ pub fn tmdb_tv_search(
     year: Option<u32>,
     language: Option<String>,
 ) -> Result<TmdbTvSearchDto, String> {
-    tv_search_blocking(&keyword, year, language.as_deref())
+    tv_search_blocking(&keyword, year, language.as_deref(), None)
 }
 
 /// 获取 TMDB 电视剧详情（剧名/原名/首播日期 + 季列表）。
@@ -4061,7 +4067,7 @@ pub fn tmdb_tv_details(
     tv_id: u32,
     language: Option<String>,
 ) -> Result<TmdbTvDetailsDto, String> {
-    tv_details_blocking(tv_id, language.as_deref())
+    tv_details_blocking(tv_id, language.as_deref(), None)
 }
 
 /// 获取 TMDB 电视剧单季详情（集列表按集号升序）。
@@ -4076,7 +4082,7 @@ pub fn tmdb_tv_season(
     season_number: u32,
     language: Option<String>,
 ) -> Result<TmdbTvSeasonDto, String> {
-    tv_season_blocking(tv_id, season_number, language.as_deref())
+    tv_season_blocking(tv_id, season_number, language.as_deref(), None)
 }
 
 // ----------------------------------------------------------------------

@@ -36,7 +36,10 @@ fn group_and_subcommand_help_use_discovery_schema() {
         assert_eq!(value["help"]["supports_dry_run"], command.writes_output());
         assert_eq!(value["help"]["mutating"], command.writes_output());
         assert_eq!(value["help"]["flags"][0]["name"], "--drive");
-        assert_eq!(value["help"]["flags"][0]["required"], true);
+        assert_eq!(
+            value["help"]["flags"][0]["required"],
+            matches!(command, Command::Probe | Command::Backup)
+        );
     }
 }
 

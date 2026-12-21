@@ -30,10 +30,25 @@ serve [--config PATH] [--bind local|lan|public] [--port N] [--web-dir DIR] [--no
 daemon [--config PATH] [--once] [--max-cycles N] [--dry-run] [--bind ...] [--port N] [--no-webui] [--json] [--log-file PATH] [--verbose]
 drives [--json]
 history [--json]
+history check (--job ID | --query JSON_PATH|-) [--json]
+history forget --job ID [--dry-run] [--json]
+history write-nfos --job ID --entries JSON_PATH|- [--dry-run] [--json]
+automation status [--port N] [--json]
+automation settings [--port N] [--json]
+automation configure --patch JSON_PATH|- [--revision ID] [--port N] [--dry-run] [--json]
+automation run --drive DRIVE [--port N] [--json]
+automation cancel (--drive DRIVE | --all) [--port N] [--json]
+automation policy --key KEY --mode inherit|observe|backup|smart|review [--revision ID] [--port N] [--dry-run] [--json]
+automation resolve --review ID (--title ID ... | --skip) [--port N] [--json]
+episodes search --provider bangumi|tmdb --keyword TEXT [--type anime|movie] [--year YYYY] [--language TAG] [--api-key-env NAME] [--json]
+episodes seasons --id ID [--language TAG] [--api-key-env NAME] [--json]
+episodes list --provider bangumi|tmdb --id ID [--season N | --specials] [--language TAG] [--api-key-env NAME] [--json]
+episodes match --job ID --show NAME --season N [--catalog JSON_PATH|-] [--start N] [--assign INDEX=N|skip ...] [--json]
 cd probe --drive <D|/dev/sr0> [--json]
 cd rip --request <JSON_PATH|-> [--dry-run] [--progress] [--timeout-seconds N] [--json]
-disc probe|titles --drive DRIVE [--timeout-seconds N] [--json]
-disc rip --drive DRIVE (--title ID ... | --title smart | --title all | --all) --output DIR [--dry-run] [--timeout-seconds N] [--json]
+disc probe --drive DRIVE [--timeout-seconds N] [--json]
+disc titles (--drive DRIVE | --source iso:PATH|file:DIR) [--timeout-seconds N] [--json]
+disc rip (--drive DRIVE | --source iso:PATH|file:DIR) (--title ID ... | --title smart | --title all | --all) --output DIR [--expect-layout KEY] [--dry-run] [--timeout-seconds N] [--json]
 disc backup --drive DRIVE --output PATH [--dry-run] [--timeout-seconds N] [--json]
 ps probe --source PATH [--json]
 ps run --request FILE|- [--dry-run] [--progress] [--json]
@@ -48,7 +63,7 @@ chapter ocr-status [--json]
 chapter ocr --image PATH --count N [--engine auto|windows|paddle] [--language TAG] [--order ORDER] [--json]
 chapter ai-models --protocol chat|responses|anthropic --base-url URL [--api-key-stdin | --api-key-env NAME] [--json]
 chapter ai-ocr --protocol chat|responses|anthropic --base-url URL --model ID --image PATH --count N [--api-key-stdin | --api-key-env NAME] [--json]
-chapter review --source PATH [--mpls ID] --image PATH [--page-start N] [--image PATH [--page-start N] ...] [--engine auto|windows|paddle|manual] [--language TAG] [--order ORDER] [--json]
+chapter review (--source PATH [--mpls ID] | --job ID --file-index N) [--image PATH [--page-start N] ...] [--engine auto|windows|paddle|manual] [--language TAG] [--order ORDER] [--split-dir DIR [--cut N ...]] [--json]
 tools | paths | capabilities | schema [--json]
 --help | --version
 ```
@@ -125,6 +140,100 @@ tools | paths | capabilities | schema [--json]
 document to stdout; human diagnostics go to stderr. In `paths --json`,
 `schema_version` versions the CLI envelope and `schemaVersion` versions the
 platform paths payload. They are independent, even when both are `1`.
+
+### From a title list to episode files
+
+The following examples use `jq` and the standalone Linux command. Substitute
+`blushift-cli` on a desktop. Use an absolute path for each source and output.
+Run the commands on the machine that owns the files and the rip history.
+
+```sh
+b=blushift-linux-headless
+src=file:/input/series
+"$b" disc titles --source "$src" --json > titles.json
+jq '.guide | {edition, matches, recommendedIds, needsReview}' titles.json
+key=$(jq -er '.guide.layoutKey' titles.json)
+"$b" disc rip --source "$src" --expect-layout "$key" --title smart --output /output/disc1 --dry-run --json
+```
+
+Use `--drive /dev/sr0` for a physical drive or `--source iso:/input/show.iso`
+for an image. Review the list before removing `--dry-run`. A changed layout
+stops the job. For a manual selection, replace `--title smart` with the
+confirmed IDs, for example `--title 2 --title 4`. A successful rip returns
+`result.job_id`. A successful split returns `jobId`. Both appear as `jobId`
+in `history --json`.
+
+```sh
+"$b" history --json
+job=bd-42
+"$b" history check --job "$job" --json
+"$b" chapter review --job "$job" --file-index 0 --split-dir /output/episodes --json > review.json
+jq '.draft, .warnings, .split.suggestedCuts' review.json
+jq -e '.split.plan' review.json > split.json &&
+  "$b" split --plan split.json --dry-run --json
+```
+
+Replace the sample job ID with your own. File indices start at zero. Review
+keeps embedded names and only fills blank slots. It works without screenshots.
+Use `--cut 3 --cut 5` to start two new segments at chapters 3 and 5.
+Chapter numbers start at one. Times come from the file. A null `split.plan`
+means you need a split directory or explicit cuts. Inspect the plan and run
+`split` again without `--dry-run` to export the files.
+
+### Episode lookup and corrections
+
+Only the lookup commands contact the selected provider. Use `episodes search`
+with the show name. For Bangumi, pick an anime or live-action result and add
+`--specials` to `episodes list` for specials. For TMDB, use `episodes seasons`
+to find the season number. Season 0 holds specials. TMDB can use its saved
+configuration or an environment variable named by `--api-key-env`. Keep API
+keys out of command arguments. Check `warningCount` and the episode list
+before matching. Bangumi returns at most 200 episodes per request sequence.
+
+```sh
+"$b" episodes search --provider tmdb --keyword "Cowboy Bebop" --json
+"$b" episodes seasons --id 30991 --json
+"$b" episodes list --provider tmdb --id 30991 --season 1 --json > season.json
+job=split-42
+"$b" episodes match --job "$job" --season 1 --show "Cowboy Bebop" --start 17 --catalog season.json --json > draft.json
+jq '.entries, .unmatched, .skipped' draft.json
+jq -e 'select(.complete) | .entries' draft.json > entries.json &&
+  "$b" history write-nfos --job "$job" --entries entries.json --dry-run --json
+```
+
+Use the split job ID for exported episodes. `--start 17` assigns the first
+file to episode 17. Missing or changed files leave a gap. For a rip with
+verified single-episode disc matches, omit `--start`. You can omit `--catalog`
+as well to use the offline names. To correct a match against a season list,
+add `--assign 0=18 --assign 1=skip`. This maps file 0 to episode 18, skips
+file 1 and leaves other file numbers in place. Duplicate or missing numbers
+appear in `unmatched`. You can edit the title in `entries.json` before
+previewing again. Run `history write-nfos` without `--dry-run` only after
+checking the paths. Existing sidecars are preserved. `history forget`
+removes a receipt and keeps the files.
+
+### Control a running instance
+
+The `automation` commands contact the WebUI listener on `127.0.0.1`.
+Run them as the same user, in the same network namespace and with the same
+data directory as the server. They read its token locally and support
+`--port` if the running instance uses a different port. No second watcher
+starts. A one-shot run or `daemon --no-webui` has no listener.
+
+```sh
+"$b" drives --json
+"$b" automation status --json
+rev=$("$b" automation settings --json | jq -er '.settingsRevision')
+"$b" automation policy --key slot:sr0 --mode review --revision "$rev" --dry-run --json
+printf '%s\n' '{"maxConcurrent":2}' | "$b" automation configure --patch - --dry-run --json
+```
+
+Use the drive's reported `policyKey`. `inherit` removes only that override.
+A change to global settings can cancel pending work. Review `reviews[]` in
+`automation status` before using `automation resolve --review ID --title 2`
+or `--skip`. A submitted choice is queued for another disc check. Check status
+again for the actual outcome. `automation run` starts a manual request even
+with automatic jobs switched off. Prefer `cancel --drive DRIVE` for one drive.
 
 ## 2. Tests
 

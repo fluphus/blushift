@@ -81,6 +81,9 @@ def chapter_edits(movie, names, times, data):
     assert [row["startNs"] for row in review["draft"]] == times
     assert review["timestampSource"] == "mkv" and review["embeddedNames"] == names
     assert review["requiresConfirmation"] and review["pageCount"] == 1
+    assert [row["name"] for row in review["draft"]] == names
+    assert all(row["source"] == "embedded" for row in review["draft"])
+    assert cli("chapter", "review", "--source", movie)["draft"] == review["draft"]
     assert cli("history")["records"] == []
     info = movie.stat()
     history = data / "capture-history"
@@ -90,8 +93,49 @@ def chapter_edits(movie, names, times, data):
         "version": 1, "jobId": "bd-42", "mode": "mkv", "finishedAt": "2026-01-02T03:04:05Z",
         "origin": "manual", "outcome": "success", "name": "Demo", "destination": str(movie.parent),
         "files": [{"path": str(movie), "sizeBytes": info.st_size, "modifiedMs": info.st_mtime_ns // 1_000_000,
-                   "titleId": 7}], "titleIds": [7],
+                   "titleId": 7, "metadata": {
+                       "titleId": 7, "kind": "Episode", "name": "Compilation", "season": 1,
+                       "episode": 17, "endEpisode": 18, "chapterNames": ["Do", "not", "overwrite"],
+                   }}], "titleIds": [7], "layoutKey": "v1:" + "a" * 64,
     }))
+    review_job = ["chapter", "review", "--job", "bd-42", "--file-index", "0"]
+    match = ["episodes", "match", "--job", "bd-42", "--season", "1", "--show", "Series"]
+    compilation = cli(*match)
+    assert not compilation["complete"] and compilation["entries"] == []
+    assert compilation["unmatched"] == [{"fileIndex": 0, "reason": "compilation"}]
+    original = receipt.read_bytes()
+    temporary = json.loads(original)
+    item = temporary["files"][0]["metadata"]
+    item.pop("endEpisode")
+    item["name"] = "Opening"
+    receipt.write_text(json.dumps(temporary))
+    single = cli(*match)
+    assert single["complete"] and single["entries"][0]["title"] == "Opening"
+    assert single["entries"][0]["episode"] == 17 and single["entries"][0]["fileIndex"] == 0
+    item["titleId"] = 9
+    receipt.write_text(json.dumps(temporary))
+    assert cli(*match)["unmatched"] == [{"fileIndex": 0, "reason": "unbound"}]
+    receipt.write_bytes(original)
+    restored = cli(*review_job, "--split-dir", movie.parent / "preview", "--cut", "3")
+    assert restored["draft"] == review["draft"]
+    assert restored["split"]["episodeRange"]["episode"] == 17
+    assert restored["split"]["suggestedCuts"] is None  # 3 marks cannot divide evenly into 2
+    split = restored["split"]["plan"]
+    assert split["sourceMkv"] == str(movie) and not split["overwrite"]
+    assert split["segments"][0]["ranges"] == [{"startNs": 0, "endNs": times[2]}]
+    assert split["segments"][1]["ranges"] == [{"startNs": times[2], "endNs": None}]
+    cli("split", "--plan", "-", "--dry-run", payload=split)
+    assert not (movie.parent / "preview").exists()
+    assert not cli(*review_job, "--cut", "3", success=False)["ok"]
+    assert not cli(*review_job, "--source", movie, success=False)["ok"]
+    query = {"kind": "mkv", "layoutKey": "v1:" + "a" * 64, "titleIds": [7]}
+    assert cli("history", "check", "--query", "-", payload=query)["result"]["record"]["jobId"] == "bd-42"
+    previous = movie.stat()
+    os.utime(movie, ns=(previous.st_atime_ns, previous.st_mtime_ns + 2_000_000_000))
+    assert not cli(*review_job, success=False)["ok"]
+    assert cli("history", "check", "--job", "bd-42")["result"]["available"] == [False]
+    os.utime(movie, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+    print("PASS  Receipt-bound chapter review, real cut points, no writes and changed-file rejection")
     names[1] = "Act II — 幕間"
     edits = {"chapters": [dict(startNs=t, name=name) for t, name in zip(times, names)]}
     args = ["chapter", "apply", "--mkv", movie, "--chapters", "-", "--mkvpropedit", tool("mkvpropedit")]
@@ -155,6 +199,49 @@ def check_static_files(port, html):
     print(f"PASS  WebUI scripts and styles match the production build ({total:,} -> {transferred:,} bytes)")
 
 
+def automation(port, token, ipc):
+    def live(*args, **kwargs):
+        result = cli("automation", *args, "--port", str(port), **kwargs)
+        assert token not in json.dumps(result) and "synthetic-private" not in json.dumps(result)
+        return result
+
+    before = live("status")
+    assert before["triggerState"] == "disabled" and before["reviews"] == []
+    initial = live("settings")
+    assert initial["settingsRevision"] == before["settingsRevision"]
+    assert "webhookUrl" not in initial["settings"]
+    policy = ("policy", "--key", "slot:sr10", "--mode", "review")
+    preview = live(*policy, "--dry-run")
+    assert preview["settings"]["drivePolicies"]["slot:sr10"] == "review"
+    assert live("settings") == initial
+    saved = live(*policy, "--revision", initial["settingsRevision"])
+    assert saved["changed"] and not saved["settings"]["enabled"]
+    assert ipc("headless_status")["settings"]["drivePolicies"]["slot:sr10"] == "review"
+    stale = live("configure", "--patch", "-", "--revision", initial["settingsRevision"],
+                 payload={"maxConcurrent": 3}, success=False)
+    assert stale["error"]["code"] == "HEADLESS_SETTINGS_CONFLICT"
+    patch = {"maxConcurrent": 2, "mkvScope": "smart", "webhookUrl": "https://example.invalid/synthetic-private"}
+    adjust = ("configure", "--patch", "-")
+    assert live(*adjust, "--dry-run", payload=patch)["settings"]["webhookConfigured"]
+    assert live("settings")["settings"] == saved["settings"]
+    new = live(*adjust, payload=patch)
+    assert new["settings"]["drivePolicies"] == {"slot:sr10": "review"}
+    assert new["settings"]["maxConcurrent"] == 2 and new["settings"]["mkvScope"] == "smart"
+    assert not live(*adjust, payload={"maxConcurrent": 99}, success=False)["ok"]
+    assert not live(*adjust, payload={"unknown": True}, success=False)["ok"]
+    assert live("policy", "--key", "slot:sr10", "--mode", "inherit")["settings"]["drivePolicies"] == {}
+    assert ipc("headless_settings_get")["settings"]["webhookUrl"] == patch["webhookUrl"]
+    for choice in [["--skip"], ["--title", "0", "--title", "2"]]:
+        failed = live("resolve", "--review", "a" * 32, *choice, success=False)
+        assert failed["error"]["code"] == "HEADLESS_REVIEW_STALE"
+    stopped = live("cancel", "--drive", "/dev/sr10", success=False)
+    assert stopped["error"]["code"] == "HEADLESS_NO_ACTIVE_JOB"
+    assert not live("status")["active"]
+    restore = {"maxConcurrent": initial["settings"]["maxConcurrent"],
+               "mkvScope": initial["settings"]["mkvScope"], "webhookUrl": ""}
+    assert live(*adjust, payload=restore)["settings"] == initial["settings"]
+
+
 def server(root, data, check):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -196,6 +283,7 @@ def server(root, data, check):
         for command in ("headless_status", "headless_settings_get"):
             state = ipc(command)
             assert state["triggerState"] == "disabled" and "triggerState" not in state["settings"]
+        automation(port, token, ipc)
         check(ipc)
     finally:
         if process.poll() is None:
@@ -255,6 +343,68 @@ def check_flac_split(root, plan, ipc):
     assert not target.exists() or not any(target.iterdir())
     assert (source.read_bytes(), cli("history")["records"]) == before
     print("PASS  CLI and WebUI report unsupported tracks without changing media or history")
+
+
+def file_source_capture(root, movie, names):
+    # Run the real CLI process and robot parser without optical hardware.
+    # Only the external command is simulated. The saved MKV is our own fixture.
+    directory = root / "演出 1"
+    (directory / "BDMV").mkdir(parents=True)
+    (directory / "BDMV" / "index.bdmv").write_bytes(b"INDX0200")
+    tool_path = root / "makemkvcon"
+    shutil.copyfile(movie, root / "input.mkv")
+    tool_path.write_text("""#!/usr/bin/env python3
+import shutil
+import sys
+from pathlib import Path
+
+root = Path(__file__).parent
+if "info" in sys.argv:
+    print('''TCOUNT:1
+CINFO:1,6209,"Blu-ray disc"
+TINFO:0,8,0,"41"
+TINFO:0,9,0,"2:18:31"
+TINFO:0,11,0,"42959732736"
+TINFO:0,16,0,"00000.mpls"
+TINFO:0,26,0,"0"
+TINFO:0,27,0,"concert_t00.mkv"''')
+elif "mkv" in sys.argv and sys.argv[-2] == "0":
+    target = Path(sys.argv[-1])
+    if target.parent != root or target.name != "saved":
+        raise SystemExit(1)
+    shutil.copyfile(root / "input.mkv", target / "concert_t00.mkv")
+    print('MSG:5005,0,1,"1 titles saved","%1 titles saved","1"')
+else:
+    raise SystemExit(1)
+""", encoding="utf8")
+    tool_path.chmod(0o700)
+    os.environ["BLUSHIFT_MAKEMKV_EXE"] = str(tool_path)
+    os.environ["BLUSHIFT_MAKEMKV_PATH"] = str(tool_path)
+    source = ["--source", "file:" + str(directory)]
+    report = cli("disc", "titles", *source)
+    guide = report["guide"]
+    assert report["drive"] is None and report["source"] == source[1]
+    assert guide["recommendedIds"] == [0] and not guide["needsReview"]
+    assert len(guide["matches"][0]["chapterNames"]) == 41
+    key = guide["layoutKey"]
+    assert key.startswith("v1:")
+    rip = ["disc", "rip", *source, "--title", "smart", "--expect-layout"]
+    stale = cli(*rip, "v1:" + "0" * 64, "--output", root / "stale", success=False)
+    assert stale["error"]["code"] == "DISC_LAYOUT_CHANGED" and not (root / "stale").exists()
+    result = cli(*rip, key, "--output", root / "saved")["result"]
+    assert result["status"] == "success" and result["titles_completed"] == 1
+    job = result["job_id"]
+    query = {"kind": "mkv", "layoutKey": key, "titleIds": [0]}
+    saved = cli("history", "check", "--query", "-", payload=query)["result"]
+    assert saved["available"] == [True] and saved["record"]["jobId"] == job
+    assert saved["record"]["files"][0]["metadata"] == guide["matches"][0]
+    duplicate = cli(*rip, key, "--output", root / "duplicate", success=False)
+    assert duplicate["error"]["code"] == "DISC_ALREADY_SAVED"
+    assert duplicate["result"]["duplicateJobId"] == job and not (root / "duplicate").exists()
+    review = cli("chapter", "review", "--job", job, "--file-index", "0")
+    assert [r["name"] for r in review["draft"]] == names
+    assert review["warnings"] and not review["split"]["suggestedCuts"]
+    print("PASS  Simulated disc folder, offline catalog, stale layout, smart capture, duplicate and chapter mismatch")
 
 
 def workflow(root):
@@ -318,15 +468,64 @@ def workflow(root):
     assert server(root, data, second_session) == first_token
     assert len(cli("history")["records"]) == 1
     print("PASS  Restart, private token, reported port, NFO binding, no overwrite and forget")
+    print("PASS  Authenticated CLI and WebUI share live settings, policy, revision and review validation")
     plan["outputDir"] = str(root / "cli-split")
     actual = cli("split", "--plan", "-", payload=plan)
     receipt = next(row for row in cli("history")["records"] if row["origin"] == "split")
     assert receipt["jobId"] == actual["jobId"]
     assert [item["path"] for item in receipt["files"]] == [item["path"] for item in actual["outputs"]]
+    job = receipt["jobId"]
+    check = cli("history", "check", "--job", job)["result"]
+    assert check["available"] == [True, True]
+    assert cli("history", "check", "--query", "-", payload={"kind": "job", "jobId": job})["result"] == check
+    export = ["history", "write-nfos", "--job", job, "--entries", "-"]
+    first = {"fileIndex": 0, "showTitle": "Series", "episode": 17, "season": 1, "title": "A & B"}
+    second = {**first, "fileIndex": 1, "episode": 18, "title": "Encore"}
+    match = ["episodes", "match", "--job", job, "--show", "Series", "--season", "1",
+             "--start", "17", "--catalog", "-"]
+    rows = [{"episodeNumber": 18, "title": "Encore"}, {"episodeNumber": 17, "title": "A & B"}]
+    catalog = {"season": 1, "episodes": rows}
+    draft = cli(*match, payload=catalog)
+    assert draft["complete"] and draft["requiresConfirmation"] and draft["entries"] == [first, second]
+    assert not cli(*match, payload={**catalog, "season": 2}, success=False)["ok"]
+    missing = cli(*match, payload={"episodes": rows[:1]})
+    assert missing["entries"] == [second] and not missing["complete"]
+    assert missing["unmatched"] == [{"fileIndex": 0, "reason": "missingNumber"}]
+    duplicate = cli(*match, payload={"episodes": rows + rows[:1]})
+    assert duplicate["entries"] == [first] and duplicate["unmatched"] == [{"fileIndex": 1, "reason": "duplicateNumber"}]
+    conflict = cli(*match, "--assign", "0=18", payload=catalog)
+    assert conflict["entries"] == [] and not conflict["complete"]
+    assert [x["reason"] for x in conflict["unmatched"]] == ["duplicateAssignment"] * 2
+    corrected = cli(*match, "--assign", "0=18", "--assign", "1=skip", payload=catalog)
+    assert corrected["complete"] and corrected["entries"] == [dict(second, fileIndex=0)] and corrected["skipped"] == [1]
+    assert not cli(*match, "--assign", "2=19", payload=catalog, success=False)["ok"]
+    stale = Path(receipt["files"][0]["path"])
+    previous = stale.stat()
+    os.utime(stale, ns=(previous.st_atime_ns, previous.st_mtime_ns + 2_000_000_000))
+    changed = cli(*match, payload=catalog)
+    assert changed["entries"] == [second] and changed["unmatched"] == [{"fileIndex": 0, "reason": "changed"}]
+    os.utime(stale, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+    print("PASS  Offline episode matching, compilation, exact numbering, missing files, ambiguity and manual overrides")
+    assert not cli(*export, payload=[dict(first, path=str(movie))], success=False)["ok"]
+    assert not cli(*export, payload=[first, first], success=False)["ok"]
+    files = cli(*export, "--dry-run", payload=draft["entries"])["paths"]
+    assert len(files) == 2 and all(not Path(path).exists() for path in files)
+    assert cli(*export, payload=draft["entries"])["paths"] == files
+    assert "<episode>18</episode>" in (root / "cli-split" / "B.nfo").read_text()
+    assert "<title>A &amp; B</title>" in (root / "cli-split" / "A.nfo").read_text()
+    assert not cli(*export, payload=[first], success=False)["ok"]
+    forget = ["history", "forget", "--job", job]
+    assert not cli(*forget, "--dry-run")["forgotten"]
+    assert cli("history", "check", "--job", job)["result"] == check
+    assert cli(*forget)["forgotten"]
+    assert cli("history", "check", "--job", job)["result"] is None
+    assert all(Path(path).is_file() and Path(path).with_suffix(".mkv").is_file() for path in files)
+    print("PASS  CLI history, safe NFO preview and write, no overwrite, forget preserves media")
     preview = cli("disc", "rip", "--drive", "/dev/sr10", "--output", str(root / "dry"),
                   "--title", "smart", "--dry-run")
     assert preview["plan"]["selection"] == "smart" and not (root / "dry").exists()
     print("PASS  CLI lossless split receipt and device-free smart preview")
+    file_source_capture(root, movie, names)
 
 
 if __name__ == "__main__":

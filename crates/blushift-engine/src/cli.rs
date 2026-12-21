@@ -31,6 +31,7 @@ mod cd_rip;
 mod chapter_ai;
 mod chapter_review;
 mod config;
+mod control;
 mod disc;
 mod discovery;
 mod ocr;
@@ -103,7 +104,19 @@ pub fn run_with_stdin<I: IntoIterator<Item = String>>(
             }
         }
         Some("drives") => run_drives(program_name, &args[1..]),
+        Some("history")
+            if !group_help_requested(&args[1..])
+                && args[1..]
+                    .iter()
+                    .find(|s| s.as_str() != "--json")
+                    .is_some_and(|s| !s.starts_with('-')) =>
+        {
+            control::run(program_name, "history", &args[1..], stdin)
+        }
         Some("history") => run_history(program_name, &args[1..]),
+        Some(group @ ("automation" | "episodes")) => {
+            control::run(program_name, group, &args[1..], stdin)
+        }
         Some("disc") => disc::run(program_name, &args[1..]),
         Some("cd") => run_cd(program_name, &args[1..], stdin),
         Some(group @ ("ps" | "ps3")) => playstation::run(program_name, group, &args[1..], stdin),
@@ -172,8 +185,13 @@ fn help_command(args: &[String]) -> Option<String> {
     }
     let grouped = matches!(
         command.as_str(),
-        "cd" | "disc" | "ps" | "ps3" | "chapter" | "config"
+        "cd" | "disc" | "ps" | "ps3" | "chapter" | "config" | "history" | "automation" | "episodes"
     );
+    if matches!(command.as_str(), "automation" | "episodes")
+        && matches!(options, [flag] if flag == "--json")
+    {
+        return Some(command.clone());
+    }
     if grouped && group_help_requested(options) {
         return Some(command.clone());
     }
@@ -184,7 +202,7 @@ fn help_command(args: &[String]) -> Option<String> {
     if !has_help {
         return None;
     }
-    match options.first() {
+    match options.iter().find(|arg| arg.as_str() != "--json") {
         Some(subcommand) if grouped && !subcommand.starts_with('-') => {
             Some(format!("{command} {subcommand}"))
         }
@@ -199,6 +217,7 @@ pub fn help_text(program_name: &str) -> String {
     let models_usage = chapter_ai::MODELS_USAGE;
     let vision_usage = chapter_ai::VISION_USAGE;
     let disc_usage = disc::usage(program_name);
+    let control_usage = control::usage(program_name, "");
     let playstation_usage = playstation::usage(program_name);
     // 续行只能使用纯缩进（`\x20` 是因为 Rust 的 `\`-换行会吞掉源码缩进）：
     // 绝不能在续行重复程序名再接裸标志，否则用户会误以为
@@ -212,6 +231,7 @@ pub fn help_text(program_name: &str) -> String {
          \x20\x20\x20\x20\x20\x20[--log-file 路径] [--verbose]\n\
          {program_name} drives [--json]\n\
          {program_name} history [--json]\n\
+         {control_usage}\
          {disc_usage}\
          {program_name} cd probe --drive <D|/dev/sr0> [--json]\n\
          {program_name} {CD_RIP_USAGE}\n\
@@ -233,20 +253,23 @@ pub fn help_text(program_name: &str) -> String {
     }
     text = text.replace(
         "`--chapters`、`--plan`、`--file`",
-        "`--chapters`、`--plan`、`--file`、`--request`",
+        "`--chapters`、`--plan`、`--file`、`--request`、`--entries`、`--query`、`--patch`、`--catalog`",
     );
     let note = format!(
         "- `{program_name} serve|daemon` 运行统一 Headless V2 + WebUI（默认 WebUI 开启；\
          `--once --dry-run --json` 为只读验收契约，`--config` 与桌面/WebUI 共用同一份 V2 配置）；\n\
          - `{program_name} drives` / `{program_name} cd probe` 为只读硬件查询（`--json` 结构化输出，\
          只在用户显式调用时访问设备）；\n\
-         - `{program_name} disc` 只操作显式指定的物理光驱，不弹盘。rip 和 backup 的 `--dry-run` 只检查参数。\n\
+         - `{program_name} disc titles|rip` 支持指定光驱、ISO 和目录。disc probe|backup 仅限指定光驱。\n\
+         - `{program_name} history` 可核对抓取结果、写入分集 NFO 或移除记录。忘记记录会保留媒体文件。\n\
+         - `{program_name} episodes` 可联网搜索剧集、读取分集资料，或离线匹配已保存的 MKV。\n\
+         - `{program_name} automation` 连接本机运行中的 WebUI，查看队列、设置逐驱规则和提交选片。\n\
          - `{program_name} cd rip` 接受显式抓轨请求。可用 `--dry-run` 检查请求。\n\
          - `{program_name} ps probe` 识别 PS1/PS2 镜像，`ps run` 用 redumper 从光驱备份原盘。\n\
          - `{program_name} ps3 probe` 只读探测，`ps3 run` 支持备份、解密和导出。预演不读光驱、不写输出。\n\
          - `{program_name} chapter ocr` 只返回候选。用 `chapter ocr-status` 查看 Paddle 状态。\n\
          - `{program_name} chapter ai-models` 查询可用模型，`chapter ai-ocr` 将单张截图发给指定服务识别，可能计费。\n\
-         - `{program_name} chapter review` 按 MPLS 或 MKV 章点合并多张 `--image` 截图，返回原图路径和待核对候选，不写文件。\n"
+         - `{program_name} chapter review` 支持抓取记录、MKV、MPLS 和菜单截图，可核对盘表章名与拆分建议，不写文件。\n"
     );
     let anchor = "- 不提供 GUI 专属功能";
     if let Some(index) = text.find(anchor) {
@@ -262,9 +285,10 @@ pub fn help_text(program_name: &str) -> String {
 
 fn run_history(program: &str, args: &[String]) -> CliOutcome {
     let json_mode = args_json_mode(args);
-    if args.iter().any(|a| matches!(a.as_str(), "--help" | "-h")) {
+    if group_help_requested(args) {
         return CliOutcome::ok(format!(
-            "{program} history [--json]\n查看本机最近的抓取记录。不会读取光驱或打开输出文件。\n"
+            "{program} history [--json]\n查看本机最近的抓取记录。不会读取光驱或打开输出文件。\n{}",
+            control::usage(program, "history")
         ));
     }
     if args.len() > 1 || args.first().is_some_and(|a| a != "--json") {
@@ -280,7 +304,8 @@ fn run_history(program: &str, args: &[String]) -> CliOutcome {
             for row in records {
                 let _ = writeln!(
                     text,
-                    "{}  {}  {}  {}  {}  {}",
+                    "{}  {}  {}  {}  {}  {}  {}",
+                    row.job_id,
                     row.finished_at,
                     row.drive.as_deref().unwrap_or("-"),
                     row.mode,
@@ -459,7 +484,7 @@ fn drives_help(program_name: &str) -> String {
          \n\
          输出（--json）：\n\
          \x20 {{ \"ok\": true, \"schema_version\": {REPORT_SCHEMA_VERSION}, \"command\": \"drives\",\n\
-         \x20   \"drives\": [{{ \"drive\": \"F\", \"ready\": true, \"label\": \"DISC\" }}] }}\n"
+         \x20   \"drives\": [{{ \"drive\": \"F\", \"ready\": true, \"label\": \"DISC\", \"policyKey\": \"slot:F\" }}] }}\n"
     )
 }
 
@@ -480,10 +505,11 @@ fn format_drives_human(drives: &[DriveSummary]) -> String {
     let mut text = format!("光驱（{} 个）：\n", drives.len());
     for drive in drives {
         text.push_str(&format!(
-            "  {}  ready={}  卷标={}\n",
+            "  {}  ready={}  卷标={}  policyKey={}\n",
             drive.drive,
             drive.ready,
-            drive.label.as_deref().unwrap_or("<无>")
+            drive.label.as_deref().unwrap_or("<无>"),
+            drive.policy_key
         ));
     }
     text

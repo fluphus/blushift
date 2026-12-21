@@ -24,6 +24,11 @@
 ; generated installer.nsi; this POSTUNINSTALL hook is inserted at the end of the
 ; uninstall section, after the template's own app-data deletion block.
 
+; The desktop and CLI must both work standalone. Their copies of the embedded
+; disc guide and WebUI are about 40 MiB apart in Tauri's solid stream. A 48 MiB
+; dictionary lets LZMA reuse that data without changing either executable.
+SetCompressorDictSize 48
+
 !macro NSIS_HOOK_POSTUNINSTALL
   ${If} $UpdateMode <> 1
   ${AndIf} $DeleteAppDataCheckboxState = 1

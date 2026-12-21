@@ -21,7 +21,7 @@ An episode of *Bluey* can be just seven minutes long. If every title is shorter 
 
 A split suggestion uses real chapter starts. It requires an evenly divisible chapter count and episode lengths within 15% of the mean. Check credits, recaps and bonus material. You can set boundaries manually. MKVToolNix can move a cut to a nearby keyframe. Writing names changes the selected MKV in place. Back it up first if needed.
 
-Some versions of MKVToolNix refuse to split certain tracks, including FLAC audio in versions 92 and 97. Blushift keeps the original file and every track intact. You can still edit chapter names and use chapter navigation in the full video.
+Some versions of MKVToolNix refuse to split certain tracks, including our FLAC audio samples in versions 82, 92, 97 and 104. Blushift keeps the original file and every track intact. You can still edit chapter names and use chapter navigation in the full video.
 
 ## What the match means
 
@@ -65,7 +65,9 @@ Open **Rip history** or run `blushift-cli history --json`. Automatic jobs record
 
 A duplicate hint opens the corresponding entry. The list refreshes when a job finishes or the window regains focus. If another entry is open, you can keep its edits or switch explicitly. An unavailable audio file has no playback button.
 
-A successful split adds a separate entry with the exported files, even if the source was opened manually. For an episode, click its title to correct it or supply a missing name. The desktop app and writable WebUI can add an NFO beside a verified MKV. Existing NFOs are preserved.
+A successful split adds a separate entry with the exported files, even if the source was opened manually. For an episode, click its title to correct it or supply a missing name. The desktop app, a writable WebUI and the [CLI](../linux-headless/README.md#episode-lookup-and-corrections) can add an NFO beside a verified MKV. Existing NFOs are preserved.
+
+To resume from a terminal, run `history check --job ID --json` and read the file indices from `result.record.files`. Run `chapter review --job ID --file-index 0 --json` for the first file. Only an unchanged MKV with an unambiguous title binding receives disc suggestions. Use `episodes match` for individual episodes or review `split.suggestedCuts` on a continuous title. Review the generated draft before writing.
 
 The list reads up to 250 recent receipts within a 12 MiB budget. Removing an entry deletes its receipt only. A matching MKV layout and title selection can trigger a duplicate warning if the previous job succeeded and the outputs still match their recorded sizes and modification times. This check does not compare the media bytes. A CD table of contents can be shared by different pressings, so treat that match as a hint.
 

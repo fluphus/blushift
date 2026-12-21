@@ -4,6 +4,7 @@ use std::path::{Component, Path};
 use std::time::Duration;
 
 use blushift_core::cli::{schema_command_entry, schema_flag};
+use blushift_core::platform::file_source::{SourceKind, SourceSpec, parse_source};
 use serde_json::{Value, json};
 
 use super::{CliOutcome, REPORT_SCHEMA_VERSION, args_json_mode, pretty_json, usage_error};
@@ -37,9 +38,11 @@ impl Command {
     fn usage(self) -> &'static str {
         match self {
             Self::Probe => "disc probe --drive DRIVE [--timeout-seconds N] [--json]",
-            Self::Titles => "disc titles --drive DRIVE [--timeout-seconds N] [--json]",
+            Self::Titles => {
+                "disc titles (--drive DRIVE | --source iso:PATH|file:DIR) [--timeout-seconds N] [--json]"
+            }
             Self::Rip => {
-                "disc rip --drive DRIVE (--title ID ... | --title smart | --title all | --all) --output DIR [--dry-run] [--timeout-seconds N] [--json]"
+                "disc rip (--drive DRIVE | --source iso:PATH|file:DIR) (--title ID ... | --title smart | --title all | --all) --output DIR [--expect-layout KEY] [--dry-run] [--timeout-seconds N] [--json]"
             }
             Self::Backup => {
                 "disc backup --drive DRIVE --output PATH [--all] [--dry-run] [--timeout-seconds N] [--json]"
@@ -50,8 +53,12 @@ impl Command {
     fn description(self) -> &'static str {
         match self {
             Self::Probe => "免提权识别指定光驱中的介质。",
-            Self::Titles => "使用已安装的 MakeMKV 只读列出指定光驱中的标题。",
-            Self::Rip => "使用 MakeMKV 将指定标题导出为 MKV，并等待任务结束。",
+            Self::Titles => {
+                "使用已安装的 MakeMKV 只读列出标题、盘内片名、离线盘表、选片建议与 guide.layoutKey。"
+            }
+            Self::Rip => {
+                "使用 MakeMKV 将指定标题导出为 MKV。可用 --expect-layout 核对之前查看的片单。"
+            }
             Self::Backup => "使用 MakeMKV 整盘备份并等待任务结束。备份关闭解密开关。",
         }
     }
@@ -118,7 +125,9 @@ pub(super) fn run(program_name: &str, args: &[String]) -> CliOutcome {
 #[derive(Default)]
 struct Options<'a> {
     drive: Option<&'a str>,
+    source: Option<&'a str>,
     output: Option<&'a str>,
+    expected_layout_key: Option<&'a str>,
     title_ids: Vec<u32>,
     all: bool,
     smart: bool,
@@ -135,9 +144,41 @@ enum Selection {
     Titles(Vec<u32>),
 }
 
+enum Source {
+    Drive(char),
+    Path(SourceSpec),
+}
+
+impl Source {
+    fn drive(&self) -> Option<char> {
+        match self {
+            Source::Drive(slot) => Some(*slot),
+            Source::Path(_) => None,
+        }
+    }
+
+    fn display(&self) -> String {
+        match self {
+            Source::Drive(slot) => crate::commands::format_drive_id(*slot),
+            Source::Path(spec) => spec.makemkv_source.clone(),
+        }
+    }
+
+    fn paths(&self) -> (Option<String>, Option<String>) {
+        match self {
+            Source::Drive(_) => (None, None),
+            Source::Path(spec) => match spec.kind {
+                SourceKind::Iso => (Some(spec.path.display().to_string()), None),
+                SourceKind::Directory => (None, Some(spec.path.display().to_string())),
+            },
+        }
+    }
+}
+
 struct Request {
-    drive: char,
+    source: Source,
     output: Option<String>,
+    expected_layout_key: Option<String>,
     selection: Option<Selection>,
     timeout: Duration,
 }
@@ -161,8 +202,22 @@ impl<'a> Options<'a> {
             };
             match flag {
                 "--drive" => set_once(&mut options.drive, value()?, flag)?,
+                "--source" if matches!(command, Command::Titles | Command::Rip) => {
+                    set_once(&mut options.source, value()?, flag)?
+                }
                 "--output" if command.writes_output() => {
                     set_once(&mut options.output, value()?, flag)?;
+                }
+                "--expect-layout" if command == Command::Rip => {
+                    let key = value()?;
+                    if !valid_layout_key(key)
+                        && !key.strip_prefix("weak:").is_some_and(layout_digest)
+                    {
+                        return Err(
+                            "--expect-layout 需要 disc titles 返回的 guide.layoutKey".into()
+                        );
+                    }
+                    set_once(&mut options.expected_layout_key, key, flag)?;
                 }
                 "--title" if command == Command::Rip => match value()? {
                     "all" => set_all(&mut options.all)?,
@@ -214,9 +269,20 @@ impl<'a> Options<'a> {
     }
 
     fn request(&self, command: Command) -> Result<Request, &'static str> {
-        let drive = self.drive.ok_or("必须用 --drive 指定一个光驱")?;
-        let drive = normalize_drive(drive)
-            .ok_or("--drive 需要 Windows 光驱盘符（如 F:）或 Linux 光驱设备名（如 /dev/sr0）")?;
+        let source = match (self.drive, self.source) {
+            (Some(drive), None) => Source::Drive(normalize_drive(drive).ok_or(
+                "--drive 需要 Windows 光驱盘符（如 F:）或 Linux 光驱设备名（如 /dev/sr0）",
+            )?),
+            (None, Some(raw)) if !raw.chars().any(char::is_control) => {
+                let spec =
+                    parse_source(raw).map_err(|_| "--source 需要 iso: 或 file: 后跟绝对路径")?;
+                Source::Path(spec)
+            }
+            _ if matches!(command, Command::Titles | Command::Rip) => {
+                return Err("请在 --drive 和 --source 之间选择一种");
+            }
+            _ => return Err("必须用 --drive 指定一个光驱"),
+        };
         let (output, selection) = match command {
             Command::Probe | Command::Titles => (None, None),
             Command::Rip | Command::Backup => {
@@ -238,9 +304,10 @@ impl<'a> Options<'a> {
             }
         };
         Ok(Request {
-            drive,
+            source,
             output,
             selection,
+            expected_layout_key: self.expected_layout_key.map(str::to_owned),
             timeout: Duration::from_secs(self.timeout_seconds.unwrap_or(command.timeout_seconds())),
         })
     }
@@ -269,7 +336,19 @@ fn parse_decimal<T: std::str::FromStr>(value: &str) -> Option<T> {
         .flatten()
 }
 
-fn normalize_drive(raw: &str) -> Option<char> {
+fn layout_digest(digest: &str) -> bool {
+    digest.len() == 64
+        && digest
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Only strong identifiers are eligible for duplicate/history lookup.
+pub(super) fn valid_layout_key(key: &str) -> bool {
+    key.strip_prefix("v1:").is_some_and(layout_digest)
+}
+
+pub(super) fn normalize_drive(raw: &str) -> Option<char> {
     if raw.chars().any(char::is_control) {
         return None;
     }
@@ -311,7 +390,7 @@ fn valid_output_path(raw: &str) -> bool {
 }
 
 fn dry_run(command: Command, request: &Request, json_mode: bool) -> CliOutcome {
-    let drive = crate::commands::format_drive_id(request.drive);
+    let source = request.source.display();
     let (selection, title_ids) = match request.selection.as_ref() {
         Some(Selection::Titles(ids)) => ("titles", ids.as_slice()),
         Some(Selection::Smart) => ("smart", &[][..]),
@@ -322,12 +401,18 @@ fn dry_run(command: Command, request: &Request, json_mode: bool) -> CliOutcome {
         .as_deref()
         .expect("export output was validated");
     let mut plan = json!({
-        "drive": drive,
+        "drive": request.source.drive().map(crate::commands::format_drive_id),
         "output": output,
         "selection": selection,
         "title_ids": title_ids,
         "timeout_seconds": request.timeout.as_secs(),
     });
+    if request.source.drive().is_none() {
+        plan["source"] = json!(source);
+    }
+    if let Some(key) = &request.expected_layout_key {
+        plan["expectedLayoutKey"] = json!(key);
+    }
     if command == Command::Backup {
         plan["decrypt"] = json!(false);
     }
@@ -336,7 +421,7 @@ fn dry_run(command: Command, request: &Request, json_mode: bool) -> CliOutcome {
         json_mode,
         json!({ "dry_run": true, "dryRun": true, "plan": plan }),
         format!(
-            "{} 计划（dry-run）\n光驱 {drive}\n目标 {output}\n范围 {}\n",
+            "{} 计划（dry-run）\n来源 {source}\n目标 {output}\n范围 {}\n{}",
             command.name(),
             if selection == "smart" {
                 "智能选片（执行时读盘，需人工选择时停止）".to_string()
@@ -348,7 +433,12 @@ fn dry_run(command: Command, request: &Request, json_mode: bool) -> CliOutcome {
                     .map(u32::to_string)
                     .collect::<Vec<_>>()
                     .join(", ")
-            }
+            },
+            request
+                .expected_layout_key
+                .as_ref()
+                .map(|key| format!("核对布局 {key}\n"))
+                .unwrap_or_default()
         ),
     )
 }
@@ -373,7 +463,7 @@ pub(super) fn usage(program_name: &str) -> String {
 fn help(program_name: &str, command: Option<Command>, json_mode: bool) -> CliOutcome {
     let group_help = || {
         format!(
-            "物理视频光盘命令\nDRIVE 接受{DRIVE_FORMS}。\n{}",
+            "视频光盘、ISO 和目录\nDRIVE 接受{DRIVE_FORMS}。--source 使用 iso: 或 file: 加绝对路径。\n{}",
             usage(program_name)
         )
     };
@@ -413,8 +503,9 @@ pub(super) fn schema(program_name: &str) -> Vec<serde_json::Value> {
 }
 
 fn schema_entry(program_name: &str, command: Command) -> Value {
+    let file_source = matches!(command, Command::Titles | Command::Rip);
     let mut flags = vec![
-        schema_flag("--drive", true, "string", DRIVE_FORMS),
+        schema_flag("--drive", !file_source, "string", DRIVE_FORMS),
         schema_flag(
             "--timeout-seconds",
             false,
@@ -427,6 +518,14 @@ fn schema_entry(program_name: &str, command: Command) -> Value {
         schema_flag("--json", false, "boolean", "向 stdout 输出一个 JSON 文档。"),
         schema_flag("--help", false, "boolean", "显示帮助（-h）。"),
     ];
+    if file_source {
+        flags.push(schema_flag(
+            "--source",
+            false,
+            "string",
+            "iso: 或 file: 后跟镜像或目录绝对路径。与 --drive 二选一。",
+        ));
+    }
     if command.writes_output() {
         let output_help = if command == Command::Rip {
             "MKV 输出目录的绝对路径，必须是空目录或尚不存在。"
@@ -453,6 +552,12 @@ fn schema_entry(program_name: &str, command: Command) -> Value {
     }
     if command == Command::Rip {
         flags.push(schema_flag(
+            "--expect-layout",
+            false,
+            "string",
+            "核对之前 disc titles 返回的 guide.layoutKey，布局变化时停止。weak: 只标识布局，不证明盘片身份。",
+        ));
+        flags.push(schema_flag(
             "--title",
             false,
             "string",
@@ -467,7 +572,7 @@ fn schema_entry(program_name: &str, command: Command) -> Value {
         }
         Command::Backup => "disc backup --drive F: --output C:\\Rips\\film.iso --dry-run --json",
     };
-    schema_command_entry(
+    let mut entry = schema_command_entry(
         command.name(),
         command.usage(),
         command.description(),
@@ -476,7 +581,11 @@ fn schema_entry(program_name: &str, command: Command) -> Value {
         false,
         flags,
         vec![format!("{program_name} {example}")],
-    )
+    );
+    if file_source {
+        entry["exactly_one_of"] = json!([["--drive", "--source"]]);
+    }
+    entry
 }
 
 #[cfg(test)]

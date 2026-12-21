@@ -49,6 +49,11 @@ impl Failure {
     fn from_engine(code: &str, fallback_exit: i32) -> Self {
         // Keep an allowlist of machine codes. Raw tool output can contain settings and keys.
         match code {
+            "DISC_LAYOUT_CHANGED" => Self::new(
+                "DISC_LAYOUT_CHANGED",
+                EXIT_SOURCE,
+                "当前光盘布局与之前的片单不符，请重新执行 disc titles",
+            ),
             "MAKEMKV_MISSING" => Self::new(
                 "MAKEMKV_MISSING",
                 EXIT_TOOL_MISSING,
@@ -311,7 +316,11 @@ fn start_work(
     };
 
     check()?;
-    if real_drive_type(request.drive) != DRIVE_CDROM {
+    if request
+        .source
+        .drive()
+        .is_some_and(|slot| real_drive_type(slot) != DRIVE_CDROM)
+    {
         return Err(Failure::from_engine("MAKEMKV_DRIVE_NOT_FOUND", EXIT_SOURCE));
     }
     check()?;
@@ -319,29 +328,38 @@ fn start_work(
         validate_destination(Path::new(output), command)?;
         check()?;
     }
-    let drive = commands::format_drive_id(request.drive);
+    let drive = request.source.drive().map(commands::format_drive_id);
+    let (iso_path, file_path) = request.source.paths();
     match command {
         Command::Probe => {
+            let drive = drive.expect("probe requires a drive");
             let info = commands::disc_probe_drive(runtime, drive.clone(), Some(false))
                 .map_err(|error| engine_error(&error, EXIT_OPERATION_FAILED))?;
+            let mut disc = json!({
+                "kind": info.kind,
+                "label": info.label,
+                "size_bytes": info.size_bytes,
+                "detection": info.detection,
+            });
+            let mut human = format!("{drive} {}\n{}\n", info.kind.label_zh(), info.detail);
+            if let Some(platform) = info.play_station {
+                disc["playStation"] = json!(platform);
+                if let Some(name) = disc["playStation"].as_str() {
+                    human.push_str(&format!("PlayStation · {}\n", name.to_ascii_uppercase()));
+                }
+            }
             Ok(Work::ReadComplete(Report {
-                json: json!({
-                    "drive": drive,
-                    "disc": {
-                        "kind": info.kind,
-                        "label": info.label,
-                        "size_bytes": info.size_bytes,
-                        "detection": info.detection,
-                    },
-                }),
-                human: format!("{drive} {}\n{}\n", info.kind.label_zh(), info.detail),
+                json: json!({"drive": drive, "disc": disc}),
+                human,
             }))
         }
         Command::Titles | Command::Rip => {
             let titles = commands::disc_list_titles(
                 runtime,
                 Some(DiscListTitlesRequest {
-                    drive: Some(drive.clone()),
+                    drive: drive.clone(),
+                    iso_path: iso_path.clone(),
+                    file_path: file_path.clone(),
                     minlength: Some(0),
                     force_refresh: Some(true),
                     noscan: Some(true),
@@ -356,9 +374,13 @@ fn start_work(
                 return Err(kill_unconfirmed());
             }
             if command == Command::Titles {
-                return Ok(Work::ReadComplete(titles_report(drive, titles)));
+                return Ok(Work::ReadComplete(titles_report(&request.source, titles)));
             }
             check()?;
+            check_layout(
+                request.expected_layout_key.as_deref(),
+                &titles.guide.layout_key,
+            )?;
             let selection = request.selection.expect("rip selection was validated");
             let available_ids: Vec<_> = titles.titles.iter().map(|title| title.id).collect();
             let (title_ids, all_title_count) =
@@ -371,7 +393,9 @@ fn start_work(
                 runtime,
                 BdRipRequestDto {
                     expected_layout_key: Some(titles.guide.layout_key),
-                    drive: Some(drive),
+                    drive,
+                    iso_path,
+                    file_path,
                     all: Some(all_title_count.is_some()),
                     all_title_count,
                     title_ids,
@@ -393,7 +417,7 @@ fn start_work(
             let started = commands::makemkv_backup_start(
                 runtime,
                 MakemkvBackupRequestDto {
-                    drive: Some(drive),
+                    drive,
                     destination,
                     decrypt: Some(false),
                     noscan: Some(true),
@@ -407,6 +431,13 @@ fn start_work(
             Ok(Work::ExportStarted(started.job_id))
         }
     }
+}
+
+fn check_layout(expected: Option<&str>, actual: &str) -> Result<(), Failure> {
+    if expected.is_some_and(|key| key != actual) {
+        return Err(Failure::from_engine("DISC_LAYOUT_CHANGED", EXIT_SOURCE));
+    }
+    Ok(())
 }
 
 fn validate_titles(
@@ -432,22 +463,9 @@ fn validate_titles(
             };
             let disc = disc.ok_or_else(manual)?;
             let guide = &disc.guide;
-            let ids = &guide.recommended_ids;
-            if disc.salvaged
-                || disc
-                    .disc
-                    .titles_count
-                    .is_some_and(|n| n as usize != disc.titles.len())
-                || disc.similar_long_titles.is_some()
-                || guide.needs_review
-                || ids.is_empty()
-                || ids.len() > super::MAX_TITLE_IDS
-                || ids
-                    .iter()
-                    .any(|id| !disc.titles.iter().any(|t| t.id == *id && !t.suspected_fake))
-            {
-                return Err(manual());
-            }
+            let ids = crate::headless_daemon::smart_ids(disc, 0)
+                .filter(|ids| ids.len() <= super::MAX_TITLE_IDS)
+                .ok_or_else(manual)?;
             if let Some(job) = crate::capture_history::saved_job_id(&guide.layout_key, "mkv", ids) {
                 return Err(Failure {
                     result: Some(json!({ "duplicateJobId": job })),
@@ -458,7 +476,7 @@ fn validate_titles(
                     )
                 });
             }
-            Ok((Some(ids.clone()), None))
+            Ok((Some(ids.to_vec()), None))
         }
         Selection::All => {
             let count = u32::try_from(available_ids.len()).unwrap_or(u32::MAX);
@@ -506,10 +524,11 @@ fn validate_destination(path: &Path, command: Command) -> Result<(), Failure> {
     }
 }
 
-fn titles_report(drive: String, disc: DiscTitlesDto) -> Report {
+fn titles_report(source: &super::Source, disc: DiscTitlesDto) -> Report {
     use std::fmt::Write as _;
 
-    let mut human = format!("{drive} {} 个标题\n", disc.titles.len());
+    let mut human = format!("{} {} 个标题\n", source.display(), disc.titles.len());
+    let _ = writeln!(human, "布局 {}", disc.guide.layout_key);
     if let Some(label) = disc.guide.display_name() {
         let _ = writeln!(human, "{label}");
     }
@@ -540,8 +559,14 @@ fn titles_report(drive: String, disc: DiscTitlesDto) -> Report {
                 .unwrap_or("");
             let _ = writeln!(
                 human,
-                "  {}  {}  {episode}{name}",
-                title.id, title.duration_label
+                "  {}  {}  {episode}{name}{}",
+                title.id,
+                title.duration_label,
+                if title.suspected_fake {
+                    " [疑似假轨]"
+                } else {
+                    ""
+                }
             );
             json!({
                 "id": title.id,
@@ -557,10 +582,12 @@ fn titles_report(drive: String, disc: DiscTitlesDto) -> Report {
         .collect();
     Report {
         json: json!({
-            "drive": drive,
+            "drive": source.drive().map(commands::format_drive_id),
+            "source": source.display(),
             "disc": { "name": disc.disc.name, "media_kind": disc.disc.media_kind },
             "titles": titles,
             "guide": disc.guide,
+            "similarLongTitles": disc.similar_long_titles,
             "elapsed_ms": disc.elapsed_ms,
             "salvaged": disc.salvaged,
         }),
@@ -685,6 +712,15 @@ mod tests {
     use std::cell::Cell;
 
     use super::*;
+
+    #[test]
+    fn reported_layout_is_checked_before_any_output_is_started() {
+        assert!(check_layout(None, "v1:new").is_ok());
+        assert!(check_layout(Some("weak:abc"), "weak:abc").is_ok());
+        let err = check_layout(Some("v1:old"), "v1:new").unwrap_err();
+        assert_eq!(err.code, "DISC_LAYOUT_CHANGED");
+        assert_eq!(err.exit_code, EXIT_SOURCE);
+    }
 
     #[test]
     fn rip_selection_must_match_the_fresh_title_list() {

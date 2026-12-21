@@ -62,6 +62,12 @@ Enable automatic jobs and the desired disc types first. A drive can follow the g
 
 In a one-shot run, a disc that needs a decision produces a `skipped` result with `HEADLESS_REVIEW_REQUIRED`. No interactive request survives the process. For existing outputs, use **Rip history** or `blushift-linux-headless history --json`. Persist the data directory and keep media mounted at the same paths after a restart. See [disc matching and recovery](DISC-GUIDE.md) for limits and examples.
 
+### Terminal controls
+
+Run `blushift-linux-headless automation status --json` as the user who started the server. Use `--port N` if the listener started with a port override. Read `settingsRevision` with `automation settings` before changing a rule. The CLI obtains the token from the current user's local WebUI settings. Keep that file private.
+
+Use `automation policy` with the exact `policyKey` from `drives --json`. Use `automation resolve --review ID --title 2` for a confirmed title, or `--skip` to dismiss the request. Wait for the new status after submission. See [examples and limits](../linux-headless/README.md#control-a-running-instance). History, chapter review and local episode matching work after the service has stopped.
+
 ## Troubleshooting
 
 - **No interface** — check the reported port, the bind mode and whether the frontend was built before compiling Rust. Rebuild after changing `app/dist`.

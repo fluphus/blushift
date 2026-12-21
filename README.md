@@ -26,7 +26,7 @@ The interface follows the system or browser language. Change it under **Settings
 
 Blushift compares the title list with an [offline snapshot of TheDiscDB](docs/DISC-GUIDE.md). On a matching edition, the list can show episode numbers and distinguish individual episodes from a continuous cut. Check the selection before saving. Disc matching keeps the disc details on your machine.
 
-After ejecting the disc, open **Rip history** to work on the saved MKV. For a concert, start with the embedded chapter names and fill gaps from the disc listing or OCR. For a continuous episode cut, check the suggested boundaries against the actual chapters. You decide when to write names or split the file. Each split has its own history entry. Match regular episodes and specials separately and add NFO files on desktop or in the WebUI.
+After ejecting the disc, open **Rip history** to work on the saved MKV. For a concert, start with the embedded chapter names and fill gaps from the disc listing or OCR. For a continuous episode cut, check the suggested boundaries against the actual chapters. You decide when to write names or split the file. Each split has its own history entry. Match regular episodes and specials separately and add NFO files on desktop, in a writable WebUI or with the [CLI](linux-headless/README.md#episode-lookup-and-corrections).
 
 For multiple drives, enable **Auto Backup** and choose an action on each drive. One can wait for your selection while another keeps saving. Smart MKV Backup asks you to review uncertain choices and recognized duplicates.
 

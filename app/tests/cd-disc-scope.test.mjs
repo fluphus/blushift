@@ -35,6 +35,11 @@ test("两集动画 BD 从选片、保存到分集 NFO 和 MKVToolNix 安装、�
 test("退盘后恢复分集、校对并拆分已有 MKV，WebUI 保持只读权限", options, (t) =>
   runFixture(t, "capture-history", "window.isTauri = true; window.__TAURI_INTERNALS__ = {};"));
 
+for (const web of [false, true]) {
+  test(`${web ? "WebUI" : "桌面"} MKV 分割按需处理 FLAC 工具、进度和实际重建轨数`, options, (t) =>
+    runFixture(t, "mkv-split", `window.__TAURI_INTERNALS__ = {}; window.__BLUSHIFT_WEBUI__ = ${web};`));
+}
+
 async function runFixture(t, name, init) {
   const temp = await mkdtemp(join(tmpdir(), "blushift-optical-"));
   t.after(() => rm(temp, { recursive: true, force: true, maxRetries: 4 }));

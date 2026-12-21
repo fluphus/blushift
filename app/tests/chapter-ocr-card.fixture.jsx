@@ -322,7 +322,11 @@ async function verifySplitDiscoveryAndFileAccess() {
       <MkvSplitCard {...shared} allowPickSourceMkv />
     </ChapterDraftScope>,
   ));
+  const basicTools = defer("chapter_tool_status");
   await renderShared();
+  await settle(basicTools, { available: true, mkvmergeAvailable: true, mkvextractAvailable: false, flacAvailable: false });
+  check(surface.querySelector(".mkv-split-helpers") && !surface.querySelector(".chapter-ocr-tool-warning"),
+    "FLAC 工具缺失仅提示拆分卡，不应影响章节写入");
   await click(action("manual-scan"));
   await click(each());
   const firstTitle = () => surface.querySelector(".mkv-split-title-input");

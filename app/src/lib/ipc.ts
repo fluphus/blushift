@@ -1235,29 +1235,23 @@ export function chapterApply(
 }
 
 /**
- * 只读检测 `mkvpropedit` 是否可用（不执行、不下载、不联网）。
- *
- * 章节名 OCR 卡在用户开始编辑前调用一次：`available=false` 时提前提示安装 MKVToolNix，
- * 避免编辑完 34 章后才在写入阶段失败。失败 reject 为 `[CODE] 中文说明`。
+ * 只读检测章节写入、MKV 拆分及内嵌 FLAC 处理工具，不执行、不下载、不联网。
  */
 export function chapterToolStatus(): Promise<ChapterToolStatusDto> {
   return invoke<ChapterToolStatusDto>("chapter_tool_status");
 }
 
-/** 仅桌面端。null 恢复自动发现，两个命令行工具共用此设置。 */
+/** 仅桌面端。null 恢复自动发现。该目录用于 MKVToolNix，flac 单独查找。 */
 export function chapterSetToolDirectory(directory: string | null): Promise<ChapterToolStatusDto> {
   return invoke<ChapterToolStatusDto>("chapter_set_tool_directory", { directory });
 }
 
 /**
- * 按 **MPLS 真实时间**无损分割/合并 MKV（`mkvmerge --split parts:`）。
+ * 按 MPLS 或内嵌章节拆分 MKV。后端按实际视频切点处理 FLAC 和跨集字幕。
  *
  * - `segments[].ranges[].startNs/endNs` 必须来自 {@link chapterScan}；前端不得输入任意时间；
  * - 一段输出可包含多个不连续范围（PlayItem 合并会保留多段拷贝）；
- * - 失败 reject 为 `[CODE] 中文说明`（`MKVMERGE_NOT_FOUND` / `MKV_SPLIT_EXISTS` /
- *   `MKV_SPLIT_NOOP` / `MKV_SPLIT_CANCELLED` / `MKV_SPLIT_UNSUPPORTED_TRACK` /
- *   `MKVMERGE_FAILED` / `MKV_SPLIT_RUNNING`），
- *   可用 `lib/mkvSplit.ts::describeMkvSplitError` 配提示；
+ * - 失败 reject 为 `[CODE] 说明`，用 `lib/mkvSplit.ts::describeMkvSplitError` 配提示；
  * - 进度监听 {@link MKV_SPLIT_PROGRESS_EVENT}；取消用 {@link chapterMkvSplitCancel}。
  */
 export function chapterMkvSplit(request: MkvSplitRequestDto): Promise<MkvSplitResultDto> {
@@ -1265,7 +1259,7 @@ export function chapterMkvSplit(request: MkvSplitRequestDto): Promise<MkvSplitRe
 }
 
 /**
- * 请求取消正在进行的 MKV 分割（协作式；后端在下一个 mkvmerge 进度检查点终止并清理临时文件）。
+ * 请求取消正在进行的 MKV 分割（协作式，后端在检查点终止并清理临时文件）。
  *
  * `true` = 已发出取消请求；`false` = 当前没有正在运行的分割任务。
  */

@@ -1,6 +1,6 @@
 [package]
 name = "blushift-core"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 rust-version = "1.82"
 description = "Blushift shared pure-Rust core: platform, disc source, capabilities, chapters, headless rules and CLI"
@@ -12,6 +12,8 @@ publish = false
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+# Matroska PGS uses zlib-compressed display sets. Limit expansion per packet.
+miniz_oxide = "0.8.9"
 
 # Read-only Windows installer discovery (`platform/tools.rs`). Windows-only and read-only:
 # only `RegKey::open_subkey`/`get_value` are used; Linux builds do not compile it.

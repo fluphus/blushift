@@ -2549,6 +2549,9 @@ fn resolve_installable_spec(component_id: &str) -> Result<ComponentSpec, String>
             )
         })?;
     if !spec.is_installer_supported() {
+        if spec.id == manifest::FLAC_ID {
+            return Err("[NOT_INSTALLABLE] 此平台请安装系统 flac，或指定 BLUSHIFT_FLAC_PATH".into());
+        }
         return Err(format!(
             "[NOT_INSTALLABLE] 组件 {} 的获取方式为 {}，不能走通用安装流程（{}）",
             spec.id,
@@ -22886,6 +22889,8 @@ mod tests {
                 .ends_with("manifest.json")
         );
 
+        let flac = find_component(&status, "flac");
+        assert_eq!(flac.installable, cfg!(all(windows, target_arch = "x86_64")));
         let mpv = find_component(&status, "mpv");
         assert_eq!(mpv.state, "missing");
         assert_eq!(mpv.version.as_deref(), Some("0.42.0"));
@@ -23458,8 +23463,7 @@ mod tests {
 
     #[test]
     fn installable_spec_whitelist_only_accepts_online_archives_with_checksums() {
-        // R55：白名单切到 all_components；cyanrip（固定单文件下载）与 flac（在线 zip）
-        // 都可走通用安装流程。
+        // 列表、安装与修复必须采用相同的平台限制。
         let managed = manifest::PS_IDS
             .into_iter()
             .filter(|id| manifest::ps_spec(id).is_some())
@@ -23468,6 +23472,10 @@ mod tests {
             .into_iter()
             .chain(managed)
         {
+            if id == manifest::FLAC_ID && !cfg!(all(windows, target_arch = "x86_64")) {
+                assert!(resolve_installable_spec(id).unwrap_err().starts_with("[NOT_INSTALLABLE]"));
+                continue;
+            }
             let spec = resolve_installable_spec(id).unwrap();
             assert_eq!(spec.id, id);
             assert!(

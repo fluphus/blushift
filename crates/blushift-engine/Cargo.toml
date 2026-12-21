@@ -1,6 +1,6 @@
 [package]
 name = "blushift-engine"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "Blushift unified runtime kernel (MakeMKV, EAC/CTDB/RS CD, Headless V2, WebUI, CLI, chapters, metadata, PS3) — zero Tauri/GTK/WebKit/Archive"
 authors = ["blushift contributors"]

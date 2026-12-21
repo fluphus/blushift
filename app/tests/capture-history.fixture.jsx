@@ -157,6 +157,16 @@ async function verify() {
   check(!one(".history-actions") && !main.innerText.includes("打开目录"), "Read-only WebUI leaked host controls");
   await click(".metadata-toggle");
   check(!one(".episode-confirm button"), "Read-only WebUI exposed a write");
+  await click(".history-file button", "章节命名");
+  await click('[data-chapter-action="manual-scan"]');
+  await click('[data-chapter-action="fill-guide-names"]');
+  const write = one('[data-chapter-action="apply"]');
+  check(write.disabled && write.title.includes("无法写入"), "Chapter preview requires separate write permission");
+  await click(".history-file button", "无损拆分");
+  await click(".mkv-split-each");
+  const split = one(".mkv-split-export");
+  check(split.disabled && split.title.includes("仅可预览"), "The split feature cannot override a read-only command");
+  check(!seen("chapter_apply").length && !seen("chapter_mkv_split").length, "Read-only tools submitted a write");
   for (const language of ["en", "ja", "zh-CN"]) {
     await act(() => chooseLanguage(language));
     await render(true);

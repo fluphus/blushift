@@ -982,6 +982,8 @@ impl HostCapabilitiesResponse {
             }
         }
         self.capabilities.features.mkv_split = false;
+        self.capabilities.features.mkv_split_flac = false;
+        self.capabilities.features.mkv_split_subtitles = false;
     }
 
     fn for_host(
@@ -1942,6 +1944,8 @@ mod tests {
             }
         }
         assert!(!dry_run.capabilities.features.mkv_split);
+        assert!(!dry_run.capabilities.features.mkv_split_flac);
+        assert!(!dry_run.capabilities.features.mkv_split_subtitles);
     }
 
     #[test]

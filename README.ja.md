@@ -32,6 +32,8 @@ Blushift は Blu-ray、Ultra HD Blu-ray、DVD を再生し、映像を MKV に�
 
 **Linux x64 NAS** · リポジトリのルートで `docker compose up -d --build` を実行します。初期設定ではホストの `127.0.0.1:17890` でのみ WebUI を公開し、ドライブは接続しません。ログイン方法、保存先とドライブの設定は [Docker ガイド](docs/DOCKER.md) をご覧ください。映像の取り込みには MakeMKV が別途必要です。
 
+**FLAC 音声を含む MKV も分割できます。** デスクトップ、WebUI、CLI のいずれでも、映像はそのままに、実際の映像の切れ目に合わせて FLAC 音声を可逆圧縮で再エンコードし、検証します。話をまたぐ文字字幕や Blu-ray の PGS 字幕は次の話でも続けて表示されます。Windows x64 ではアプリ内で必要なツールをインストールできます。Linux ではホストに `flac` と `mkvextract` 付きの MKVToolNix をインストールしてください。Docker イメージには両方が含まれています。[実行環境の詳細](docs/DEPENDENCIES.md)
+
 ## ソースから起動する
 
 最新の安定版 Rust、Node.js 22.18 以降の 22.x、npm を用意します。デスクトップ版には各 OS 向けの [Tauri 2 のビルド環境](https://v2.tauri.app/start/prerequisites/) も必要です。以下のコマンドはそれぞれリポジトリのルートから実行してください。

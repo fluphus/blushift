@@ -1,4 +1,4 @@
-//! 只读单版次、线性 Matroska 章节。只解析有界的 EBML 头、Info、Chapters，
+//! 只读单版次、线性 Matroska 章节。只解析有界的 EBML 头、Info、Chapters 和小型轨道表，
 //! 按父元素边界跳过其他内容，不搜索字节签名，也不跟随文件中的链接或 SeekPosition。
 
 use super::{
@@ -11,6 +11,7 @@ use std::path::{Component, Path};
 const EBML: u32 = 0x1a45_dfa3;
 const SEGMENT: u32 = 0x1853_8067;
 const INFO: u32 = 0x1549_a966;
+const TRACKS: u32 = 0x1654_ae6b;
 const CHAPTERS: u32 = 0x1043_a770;
 const CLUSTER: u32 = 0x1f43_b675;
 const VOID: u32 = 0xec;
@@ -18,6 +19,7 @@ const CRC32: u32 = 0xbf;
 
 const MAX_HEADER_BYTES: u64 = 4096;
 const MAX_INFO_BYTES: u64 = 256 * 1024;
+const MAX_TRACK_HINT_BYTES: u64 = 1024 * 1024;
 const MAX_CHAPTER_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_TOP_LEVEL: usize = 4096;
 const MAX_CHILDREN: usize = 4096;
@@ -485,13 +487,21 @@ fn chapters(data: &[u8]) -> Result<Vec<Atom>, String> {
     Ok(atoms)
 }
 
+struct ChapterMetadata {
+    duration: u64,
+    atoms: Vec<Atom>,
+    tracks: Option<(Vec<usize>, Vec<usize>)>,
+}
+
 /// 仅按顶层元素的已知长度定位。通常到第一个 Cluster 即停；后置 Chapters
 /// 也只读取有限个元素头，不把任何 Cluster、Attachments 或 Cues 载入内存。
-fn metadata(reader: &mut (impl Read + Seek), file_len: u64) -> Result<(u64, Vec<Atom>), String> {
+fn metadata(reader: &mut (impl Read + Seek), file_len: u64) -> Result<ChapterMetadata, String> {
     let mut offset = 0;
     let mut in_segment = false;
     let mut duration = None;
     let mut atoms = None;
+    let mut tracks = None;
+    let mut saw_tracks = false;
     let mut count = 0;
     while offset < file_len {
         count += 1;
@@ -534,8 +544,22 @@ fn metadata(reader: &mut (impl Read + Seek), file_len: u64) -> Result<(u64, Vec<
             INFO => MAX_INFO_BYTES,
             CHAPTERS => MAX_CHAPTER_BYTES,
             CLUSTER if duration.is_some() && atoms.is_some() => break,
-            // SeekHead、Tracks、Attachments、Cues、Tags 以及后置元数据之前的 Cluster。
-            0x114d_9b74 | 0x1654_ae6b | 0x1941_a469 | 0x1c53_bb6b | 0x1254_c367 | CLUSTER => {
+            // 在已验证的同一文件上限量读取一次。轨道提示不影响章节读取，
+            // 拆分时会重新检查，不能将过大、重复或未知的表视为没有 FLAC。
+            TRACKS => {
+                if !saw_tracks && size <= MAX_TRACK_HINT_BYTES {
+                    let mut data = vec![0; size as usize];
+                    reader.read_exact(&mut data).map_err(io_error)?;
+                    tracks = blushift_core::chapter::split::split_track_ids_from_table(&data);
+                } else {
+                    tracks = None;
+                }
+                saw_tracks = true;
+                offset = end;
+                continue;
+            }
+            // SeekHead、Attachments、Cues、Tags 以及后置元数据之前的 Cluster。
+            0x114d_9b74 | 0x1941_a469 | 0x1c53_bb6b | 0x1254_c367 | CLUSTER => {
                 offset = end;
                 continue;
             }
@@ -561,7 +585,11 @@ fn metadata(reader: &mut (impl Read + Seek), file_len: u64) -> Result<(u64, Vec<
     }
     let atoms = atoms.ok_or_else(no_chapters)?;
     let duration = duration.ok_or_else(|| invalid_time("MKV 缺少 Info，无法核对章节时间"))?;
-    Ok((duration, atoms))
+    Ok(ChapterMetadata {
+        duration,
+        atoms,
+        tracks,
+    })
 }
 
 pub(super) fn scan(source: &str) -> Result<ChapterScanDto, String> {
@@ -570,7 +598,12 @@ pub(super) fn scan(source: &str) -> Result<ChapterScanDto, String> {
     }
     let source = source.trim();
     let (mut file, len) = open_source(source)?;
-    let (total_duration_ns, atoms) = metadata(&mut file, len)?;
+    let ChapterMetadata {
+        duration: total_duration_ns,
+        atoms,
+        tracks,
+    } = metadata(&mut file, len)?;
+    let (flac_track_ids, subtitle_track_ids) = tracks.unzip();
     let mut chapters = Vec::with_capacity(atoms.len());
     let mut embedded_names = Vec::with_capacity(atoms.len());
     let mut warnings = Vec::new();
@@ -620,6 +653,8 @@ pub(super) fn scan(source: &str) -> Result<ChapterScanDto, String> {
         marks_ignored: 0,
         chapters,
         embedded_names,
+        flac_track_ids,
+        subtitle_track_ids,
         candidates: Vec::new(),
         warnings,
         timestamp_source: "mkv",
@@ -728,6 +763,50 @@ mod tests {
         assert_eq!(value["playlistId"], json!(null));
         assert_eq!(value["embeddedNames"], json!(["序章 & 序曲", "", "Finale"]));
         assert_eq!(value["chapters"][2]["index"], 2);
+    }
+
+    #[test]
+    fn track_hints_are_optional_and_do_not_block_chapter_review() {
+        let entry = |number: u8, kind: u8, codec: &[u8], extra: Vec<u8>| {
+            element(
+                0xae,
+                [
+                    element(0xd7, [number]),
+                    element(0x83, [kind]),
+                    element(0x86, codec),
+                    extra,
+                ]
+                .concat(),
+            )
+        };
+        let mut private = [0u8; 42];
+        private[..8].copy_from_slice(b"fLaC\x80\x00\x00\x22");
+        private[18..26].copy_from_slice(&((48000u64 << 44) | (23 << 36)).to_be_bytes());
+        let video = entry(10, 1, b"V_VP8", vec![]);
+        let flac = entry(17, 2, b"A_FLAC", element(0x63a2, private));
+        let sub = entry(5, 17, b"S_TEXT/ASS", vec![]);
+        let scan = |tracks| {
+            read_bytes(&file(
+                [info(3000.), tracks, edition(atom(0, vec![]))].concat(),
+            ))
+            .unwrap()
+        };
+        let mixed = scan(element(TRACKS, [video.clone(), flac, sub].concat()));
+        let json = serde_json::to_value(&mixed).unwrap();
+        assert_eq!(json["flacTrackIds"], json!([1]));
+        assert_eq!(json["subtitleTrackIds"], json!([2]));
+        let plain = scan(element(TRACKS, video));
+        assert_eq!(plain.flac_track_ids, Some(vec![]));
+        assert_eq!(plain.subtitle_track_ids, Some(vec![]));
+        for raw in [
+            vec![],
+            element(TRACKS, [0xff]),
+            element(TRACKS, vec![0; MAX_TRACK_HINT_BYTES as usize + 1]),
+        ] {
+            let missing = scan(raw);
+            assert!(missing.flac_track_ids.is_none() && missing.subtitle_track_ids.is_none());
+            assert_eq!(missing.chapters, plain.chapters);
+        }
     }
 
     #[test]
@@ -962,7 +1041,9 @@ mod tests {
             pos: 0,
             total_read: 0,
         };
-        let (duration, atoms) = metadata(&mut sparse, len).unwrap();
+        let ChapterMetadata {
+            duration, atoms, ..
+        } = metadata(&mut sparse, len).unwrap();
         assert_eq!(duration, 2_000_000_000);
         assert_eq!(atoms[0].start, 17);
         assert!(sparse.total_read < 100);

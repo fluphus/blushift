@@ -2610,7 +2610,10 @@ mod tests {
             .into_iter()
             .map(|spec| spec.id)
             .collect();
-        let mut expected = vec!["mpv", "jre8", "cyanrip", "flac"];
+        let mut expected = vec!["mpv", "jre8", "cyanrip"];
+        if cfg!(all(windows, target_arch = "x86_64")) {
+            expected.push(manifest::FLAC_ID);
+        }
         if manifest::ps_spec(manifest::REDUMPER_ID).is_some() {
             expected.extend(manifest::PS_IDS);
         }

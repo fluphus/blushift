@@ -545,7 +545,7 @@ dependencies = [
 
 [[package]]
 name = "blushift"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64 0.22.1",
  "blushift-core",
@@ -564,8 +564,9 @@ dependencies = [
 
 [[package]]
 name = "blushift-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
+ "miniz_oxide 0.8.9",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -574,7 +575,7 @@ dependencies = [
 
 [[package]]
 name = "blushift-engine"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aes",
  "atlas-fs-core",

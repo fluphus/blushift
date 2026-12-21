@@ -63,6 +63,12 @@ pub mod codes {
 
     pub const MKVMERGE_NOT_FOUND: &str = "MKVMERGE_NOT_FOUND";
     pub const MKVMERGE_FAILED: &str = "MKVMERGE_FAILED";
+    pub const MKVEXTRACT_NOT_FOUND: &str = "MKVEXTRACT_NOT_FOUND";
+    pub const FLAC_NOT_FOUND: &str = "FLAC_NOT_FOUND";
+    pub const MKV_SPLIT_TIMELINE_FAILED: &str = "MKV_SPLIT_TIMELINE_FAILED";
+    pub const MKV_SPLIT_AUDIO_FAILED: &str = "MKV_SPLIT_AUDIO_FAILED";
+    pub const MKV_SPLIT_SUBTITLE_FAILED: &str = "MKV_SPLIT_SUBTITLE_FAILED";
+    pub const MKV_SPLIT_VERIFY_FAILED: &str = "MKV_SPLIT_VERIFY_FAILED";
     pub const MKV_SPLIT_UNSUPPORTED_TRACK: &str = "MKV_SPLIT_UNSUPPORTED_TRACK";
     pub const MKV_SPLIT_INPUT_INVALID: &str = "MKV_SPLIT_INPUT_INVALID";
     pub const MKV_SPLIT_NOOP: &str = "MKV_SPLIT_NOOP";
@@ -139,6 +145,12 @@ pub struct ChapterScanDto {
     /// One name per Matroska mark, with an empty string for an unnamed chapter.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub embedded_names: Vec<String>,
+    /// Zero-based MKVToolNix IDs. Omitted when a bounded track table was unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flac_track_ids: Option<Vec<usize>>,
+    /// Candidate tracks only. Actual overlap is determined at export.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle_track_ids: Option<Vec<usize>>,
     /// Total mark count (including link points / filtered marks).
     pub marks_total: usize,
     /// Filtered / out-of-range mark count.
@@ -146,7 +158,7 @@ pub struct ChapterScanDto {
     /// Auto-selection candidates (sorted by duration descending; empty when explicit).
     pub candidates: Vec<PlaylistCandidateDto>,
     pub warnings: Vec<String>,
-    /// Timestamp source marker: always `"mpls"`.
+    /// Timestamp source marker: `"mpls"` or `"mkv"`.
     pub timestamp_source: &'static str,
 }
 
@@ -215,6 +227,8 @@ pub fn scan_dto_from_result(result: mpls::ScanResult) -> ChapterScanDto {
             })
             .collect(),
         embedded_names: Vec::new(),
+        flac_track_ids: None,
+        subtitle_track_ids: None,
         marks_total: playlist.marks.len(),
         marks_ignored: playlist.marks.len().saturating_sub(playlist.chapters.len()),
         candidates: result

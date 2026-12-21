@@ -11,7 +11,7 @@
 //!   [--cache-mb N] [--minlength S] [--makemkv PATH] [--dry-run] [--json]`
 //! - `chapter scan --source <PATH|file:...|iso:...> [--mpls ID] [--json]`
 //! - `chapter apply --mkv PATH --chapters <JSON_PATH|-> [--mkvpropedit PATH] [--dry-run] [--json]`
-//! - `split --plan <JSON_PATH|-> [--mkvmerge PATH] [--dry-run] [--json]`
+//! - `split --plan <JSON_PATH|-> [--mkvmerge PATH] [--flac PATH] [--dry-run] [--json]`
 //! - `config validate --file <PATH|-> [--json]`
 //! - `tools [--json]`, `paths [--json]`, `capabilities [--json]`, `schema [--json]`
 //! - `--help`, `--version`
@@ -219,7 +219,14 @@ fn dispatch(
         "probe" => command_probe(&args[1..], context),
         "rip" | "export" => command_rip(&args[1..], context, export_runner),
         "chapter" => command_chapter(&args[1..], context, stdin),
-        "split" => command_split(&args[1..], context, stdin, |_| {}),
+        "split" => command_split(
+            &args[1..],
+            context,
+            stdin,
+            &AtomicBool::new(false),
+            |_, _| Ok(()),
+            |_| {},
+        ),
         "config" => command_config(&args[1..], context, stdin, str::trim, validate_core_config),
         "schema" => command_schema(&args[1..], context),
         "tools" => command_tools(&args[1..], context),
@@ -420,6 +427,10 @@ fn error_hint(code: &str, exit_code: i32, program: &str) -> Option<String> {
             "MakeMKV 不能读取已解密 BDMV：请改用 ISO/原盘，或先用 MakeMKV 备份保留加密结构。"
                 .to_string()
         }
+        "MKVEXTRACT_NOT_FOUND" | "MKVTOOLNIX_DAMAGED" => {
+            "请修复 MKVToolNix，或用 --mkvmerge 指定包含 mkvextract 的同一套安装。".to_string()
+        }
+        "FLAC_NOT_FOUND" => "请安装 flac，或用 --flac PATH 指定可执行文件。".to_string(),
         "MKVPROPEDIT_NOT_FOUND" | "MKVMERGE_NOT_FOUND" | "MAKEMKV_MISSING" => {
             format!("安装 MKVToolNix/MakeMKV，或用 --mkvpropedit/--mkvmerge/--makemkv 指定可执行文件；`{program} schema --json` 列出了对应 flags。")
         }
@@ -574,7 +585,7 @@ pub fn help_text(program: &str) -> String {
            {program} export --source <...> --output DIR [--mode mkv] [--dry-run] [--json]\n\
            {program} chapter scan --source <PATH|file:...|iso:...> [--mpls ID] [--json]\n\
            {program} chapter apply --mkv PATH --chapters <JSON_PATH|-> [--mkvpropedit PATH] [--dry-run] [--json]\n\
-           {program} split --plan <JSON_PATH|-> [--mkvmerge PATH] [--dry-run] [--json]\n\
+           {program} split --plan <JSON_PATH|-> [--mkvmerge PATH] [--flac PATH] [--dry-run] [--json]\n\
            {program} config validate --file <PATH|-> [--json]\n\
            {program} tools [--json]\n\
            {program} paths [--json]\n\
@@ -1538,7 +1549,16 @@ fn parse_chapters_json(text: &str) -> Result<Vec<ChapterEntry>, String> {
 }
 
 pub fn chapter_error_code(error: &str) -> i32 {
-    if error.contains("[MKVPROPEDIT_NOT_FOUND]") || error.contains("[MKVMERGE_NOT_FOUND]") {
+    if [
+        "[MKVPROPEDIT_NOT_FOUND]",
+        "[MKVMERGE_NOT_FOUND]",
+        "[MKVEXTRACT_NOT_FOUND]",
+        "[FLAC_NOT_FOUND]",
+        "[MKVTOOLNIX_DAMAGED]",
+    ]
+    .iter()
+    .any(|prefix| error.starts_with(prefix))
+    {
         EXIT_TOOL_MISSING
     } else if error.starts_with("[CLI_INVALID_ARGUMENT]")
         || error.contains("[MPLS_SOURCE_INVALID]")
@@ -1584,19 +1604,24 @@ fn human_ns(ns: u64) -> String {
 // split
 // ---------------------------------------------------------------------------
 
-const SPLIT_USAGE: &str = "用法：split --plan <JSON_PATH|-> [--mkvmerge PATH] [--dry-run] [--json]";
+const SPLIT_USAGE: &str =
+    "用法：split --plan <JSON_PATH|-> [--mkvmerge PATH] [--flac PATH] [--dry-run] [--json]";
+
+type CheckSplitInstallation = fn(&Path, &[(PathBuf, split::MkvmergeSource)]) -> Result<(), String>;
 
 /// Publish an output receipt only for a completed, non-preview split.
 pub fn split_with(
     args: &[String],
     context: &CliContext,
     stdin: Option<&str>,
+    cancel: &AtomicBool,
+    verify: CheckSplitInstallation,
     published: impl FnOnce(&split::MkvSplitResultDto),
 ) -> CliOutcome {
     let json_mode = args
         .iter()
         .any(|arg| arg == "--json" || arg.starts_with("--json="));
-    let outcome = command_split(args, context, stdin, published);
+    let outcome = command_split(args, context, stdin, cancel, verify, published);
     finalize_json(outcome, json_mode, &context.program_name, "split")
 }
 
@@ -1604,11 +1629,13 @@ fn command_split(
     args: &[String],
     context: &CliContext,
     stdin: Option<&str>,
+    cancel: &AtomicBool,
+    verify: CheckSplitInstallation,
     published: impl FnOnce(&split::MkvSplitResultDto),
 ) -> CliOutcome {
     let parsed = match parse_options(
         args,
-        &["plan", "mkvmerge"],
+        &["plan", "mkvmerge", "flac"],
         &["dry-run", "json", "help"],
         SPLIT_USAGE,
     ) {
@@ -1640,6 +1667,18 @@ fn command_split(
     };
 
     let mut env = MkvmergeEnv::from_platform_paths(&context.paths, &context.env);
+    env.flac_path = if let Some(raw) = parsed.value("flac") {
+        let file = PathBuf::from(raw.trim());
+        if !file.is_absolute() || !tools::is_executable(&file) {
+            return CliOutcome::fail(
+                EXIT_TOOL_MISSING,
+                "[FLAC_NOT_FOUND] --flac 必须指向可执行文件的绝对路径",
+            );
+        }
+        Some(file)
+    } else {
+        tools::find_tool(Tool::Flac, &context.tool_env).map(|v| v.path)
+    };
     if let Some(raw) = parsed.value("mkvmerge") {
         env.override_path = Some(PathBuf::from(raw.trim()));
     }
@@ -1663,6 +1702,33 @@ fn command_split(
                 None
             }
         };
+        if let Some(location) = &tool {
+            if let Err(error) = verify(&location.path, &env.deps_roots) {
+                return CliOutcome::fail(chapter_error_code(&error), error);
+            }
+        }
+        let (audio, subtitles) = match split::split_track_ids(&plan.source_mkv) {
+            Ok(ids) => ids,
+            Err(error) => return CliOutcome::fail(chapter_error_code(&error), error),
+        };
+        let extract = tool
+            .as_ref()
+            .and_then(|location| split::mkvextract_for(&location.path));
+        let mut required = vec!["mkvmerge"];
+        let mut missing = Vec::new();
+        if tool.is_none() {
+            missing.push("mkvmerge")
+        }
+        if !audio.is_empty() {
+            required.extend(["mkvextract", "flac"]);
+            if extract.is_none() {
+                missing.push("mkvextract")
+            }
+            if env.flac_path.is_none() {
+                missing.push("flac")
+            }
+        }
+        let media_plan = !audio.is_empty() || !subtitles.is_empty();
         let staging_dir = plan
             .output_dir
             .join(format!(".blushift-split-{}-dry-run", std::process::id()));
@@ -1694,6 +1760,13 @@ fn command_split(
                 split::MKVMERGE_EXE
             ));
         }
+        if !audio.is_empty() && extract.is_none() {
+            warnings
+                .push("缺少与 mkvmerge 同目录的 mkvextract，执行前请补齐 MKVToolNix。".to_string())
+        }
+        if !audio.is_empty() && env.flac_path.is_none() {
+            warnings.push("请安装 flac 或传入 --flac PATH。".to_string())
+        }
         if parsed.flag("json") {
             let segments: Vec<Value> = plan
                 .segments
@@ -1723,8 +1796,15 @@ fn command_split(
                 "toolPath": tool.as_ref().map(|location| location.path.display().to_string()),
                 "toolSource": tool.as_ref().map(|location| location.source.as_str()),
                 "toolResolved": tool.is_some(),
-                "argv": argv,
-                "commandline": commandline,
+                "requiredTools":required,
+                "missingTools":missing,
+                "flacTrackIds":audio,
+                "subtitleTrackIds":subtitles,
+                "mkvextractPath":extract,
+                "flacPath":env.flac_path,
+                "strategy": if media_plan {"inspectTimeline"} else {"remux"},
+                "argv": (!media_plan).then_some(argv),
+                "commandline": (!media_plan).then_some(commandline),
                 "warnings": warnings,
             });
             return CliOutcome::ok(pretty_json(&value));
@@ -1742,7 +1822,16 @@ fn command_split(
             )),
             None => text.push_str(&format!("工具：未找到 {}\n", split::MKVMERGE_EXE)),
         }
-        text.push_str(&format!("命令：{commandline}\n"));
+        if media_plan {
+            text.push_str(&format!(
+                "FLAC 音轨 {} 条，待检查字幕 {} 条。执行时将按实际切点无损分割。\n所需工具：{}\n",
+                audio.len(),
+                subtitles.len(),
+                required.join(", ")
+            ));
+        } else {
+            text.push_str(&format!("命令：{commandline}\n"));
+        }
         text.push_str("预期输出：\n");
         for segment in &plan.segments {
             text.push_str(&format!(
@@ -1757,15 +1846,17 @@ fn command_split(
         return CliOutcome::ok(text);
     }
 
-    let cancel = AtomicBool::new(false);
     let mut progress = |_event: split::MkvSplitProgressDto| {};
-    let result = match split::run_mkv_split(&request, &env, &cancel, &mut progress) {
-        Ok(result) => {
-            published(&result);
-            result
-        }
-        Err(error) => return CliOutcome::fail(chapter_error_code(&error), error),
-    };
+    let result =
+        match split::run_mkv_split_guarded(&request, &env, cancel, &mut progress, |_, tool| {
+            verify(&tool.path, &env.deps_roots)
+        }) {
+            Ok(result) => {
+                published(&result);
+                result
+            }
+            Err(error) => return CliOutcome::fail(chapter_error_code(&error), error),
+        };
     if parsed.flag("json") {
         let mut value = match serde_json::to_value(&result) {
             Ok(value) => value,
@@ -1784,6 +1875,12 @@ fn command_split(
     }
     let mut text = result.message.clone();
     text.push('\n');
+    if result.flac_track_count != 0 || result.subtitle_track_count != 0 {
+        text.push_str(&format!(
+            "无损重编码 FLAC 音轨 {} 条，调整跨段字幕 {} 条。\n",
+            result.flac_track_count, result.subtitle_track_count
+        ));
+    }
     for output in &result.outputs {
         text.push_str(&format!(
             "  {}  {}  {}\n",
@@ -1818,15 +1915,24 @@ fn command_tools(args: &[String], context: &CliContext) -> CliOutcome {
     let mut entries = Vec::new();
     for tool in Tool::all() {
         let found = tools::find_tool(*tool, &context.tool_env);
-        entries.push((*tool, found));
+        if *tool == Tool::MkvMerge {
+            let sibling = found.as_ref().and_then(|merge| {
+                split::mkvextract_for(&merge.path).map(|path| tools::ToolLocation {
+                    path,
+                    ..merge.clone()
+                })
+            });
+            entries.push(("mkvextract", "MKVToolNix (mkvextract)", sibling));
+        }
+        entries.push((tool.id(), tool.display_name(), found));
     }
     if parsed.flag("json") {
         let items: Vec<Value> = entries
             .iter()
-            .map(|(tool, found)| {
+            .map(|(id, display, found)| {
                 json!({
-                    "id": tool.id(),
-                    "displayName": tool.display_name(),
+                    "id": id,
+                    "displayName": display,
                     "found": found.is_some(),
                     "path": found.as_ref().map(|location| location.path.display().to_string()),
                     "source": found.as_ref().map(|location| location.source.as_str()),
@@ -1844,11 +1950,11 @@ fn command_tools(args: &[String], context: &CliContext) -> CliOutcome {
         return CliOutcome::ok(pretty_json(&value));
     }
     let mut text = String::new();
-    for (tool, found) in entries {
+    for (_, display, found) in entries {
         match found {
             Some(location) => text.push_str(&format!(
                 "{}：{}（来源：{}）{}\n",
-                tool.display_name(),
+                display,
                 location.path.display(),
                 location.source.label(),
                 location
@@ -1856,7 +1962,7 @@ fn command_tools(args: &[String], context: &CliContext) -> CliOutcome {
                     .map(|version| format!("版本目录：{version}"))
                     .unwrap_or_default()
             )),
-            None => text.push_str(&format!("{}：未找到\n", tool.display_name())),
+            None => text.push_str(&format!("{display}：未找到\n")),
         }
     }
     CliOutcome::ok(text)
@@ -1959,7 +2065,7 @@ fn command_capabilities(args: &[String], _context: &CliContext) -> CliOutcome {
     ));
     text.push_str(&format!(
         "特性：playback={} menuCapture={} driveControl={} depsInstall={} nativeDialog={} \
-         externalMediaHandoff={} titleThumbnails={} chapterTools={} mkvSplit={} metadataScrape={}\n",
+         externalMediaHandoff={} titleThumbnails={} chapterTools={} mkvSplit={} mkvSplitFlac={} mkvSplitSubtitles={} metadataScrape={}\n",
         snapshot.features.playback,
         snapshot.features.menu_capture,
         snapshot.features.drive_control,
@@ -1969,6 +2075,8 @@ fn command_capabilities(args: &[String], _context: &CliContext) -> CliOutcome {
         snapshot.features.title_thumbnails,
         snapshot.features.chapter_tools,
         snapshot.features.mkv_split,
+        snapshot.features.mkv_split_flac,
+        snapshot.features.mkv_split_subtitles,
         snapshot.features.metadata_scrape,
     ));
     CliOutcome::ok(text)
@@ -2545,8 +2653,8 @@ pub fn schema_document(program: &str) -> Value {
         ),
         schema_command_entry(
             "split",
-            "split --plan <JSON_PATH|-> [--mkvmerge PATH] [--dry-run] [--json]",
-            "按 MPLS 时间轴无损分割 MKV（mkvmerge --split parts:）；--dry-run 返回精确 argv 与预期输出但不写盘。",
+            "split --plan <JSON_PATH|-> [--mkvmerge PATH] [--flac PATH] [--dry-run] [--json]",
+            "按实际切点无损分割 MKV，自动处理 FLAC 和跨段字幕。预演只读取文件头、检查工具和计划，不执行工具。",
             true,
             true,
             true,
@@ -2558,7 +2666,8 @@ pub fn schema_document(program: &str) -> Value {
                     "MkvSplitRequestDto JSON 文件路径；`-` 从 stdin 读取",
                 ),
                 schema_flag("--mkvmerge", false, "path", "显式 mkvmerge 可执行文件"),
-                schema_flag("--dry-run", false, "boolean", "只校验并返回 plan/argv/预期输出，不写盘"),
+                schema_flag("--flac", false, "path", "指定 flac 编解码程序的绝对路径，仅含 FLAC 的文件需要"),
+                schema_flag("--dry-run", false, "boolean", "只检查轨道、所需工具和预期输出。单次封装时另返回 argv"),
                 json_flag(),
                 help_flag(),
             ],
@@ -2656,7 +2765,7 @@ pub fn schema_document(program: &str) -> Value {
         "0": "成功",
         "2": "用法/输入/配置校验错误",
         "3": "来源/探测错误（路径不存在、ISO/BDMV 不可读）",
-        "4": "外部工具缺失或不可执行（MakeMKV/mkvpropedit/mkvmerge）",
+        "4": "外部工具缺失或不可执行（MakeMKV/mkvpropedit/mkvmerge/mkvextract/flac）",
         "5": "操作失败（章节写入/扫描、分割执行等）",
         "6": "导出/抓轨进程失败",
         "7": "MakeMKV backup 不支持 iso:/file: 来源",
@@ -2907,7 +3016,7 @@ mod tests {
                     assert_eq!(value["executesTools"], false);
                     assert!(value["tools"]
                         .as_array()
-                        .is_some_and(|items| items.len() == 7));
+                        .is_some_and(|items| items.len() == 8));
                 }
                 "paths" => {
                     assert!(value["os"].is_string());

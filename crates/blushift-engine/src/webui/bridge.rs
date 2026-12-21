@@ -68,7 +68,7 @@ pub(crate) const BRIDGE_JS: &str = r##"(function () {
     archive_set_cover: ["将封面复制到档案库？","Copy the cover to the archive?","ジャケット画像をアーカイブにコピーしますか？"],
     archive_refresh_cover: ["从输出目录重新读取并保存封面？","Reload and save the cover from the output folder?","出力先のジャケット画像を読み直して保存しますか？"],
     chapter_apply: ["把章节名写入原 MKV 文件？此操作会直接修改文件。","Write chapter names directly to the original MKV file?","元の MKV ファイルにチャプター名を直接書き込みますか？"],
-    chapter_mkv_split: ["按章节无损切分，并保存到输出目录？","Split the MKV at the selected chapters and save the files without re-encoding?","指定したチャプターで MKV を分割し、再エンコードせずに保存しますか？"],
+    chapter_mkv_split: ["按章节无损切分并保存？如有 FLAC 音轨，将进行无损重编码。","Split and save the MKV by chapter? FLAC tracks will be re-encoded losslessly.","チャプターで MKV を分割して保存しますか？FLAC 音声は可逆圧縮で再エンコードします。"],
     chapter_mkv_split_cancel: ["取消 MKV 切分？","Cancel splitting the MKV?","MKV の分割を中止しますか？"],
     bgm_write_sidecar: ["将 Bangumi 资料和封面写入输出目录？","Save Bangumi metadata and artwork to the output folder?","Bangumi の情報と画像を出力先に保存しますか？"],
     tmdb_apply: ["将 TMDB 的 NFO 和海报写入输出目录？","Save TMDB NFO files and posters to the output folder?","TMDB の NFO ファイルとポスターを出力先に保存しますか？"]

@@ -19,7 +19,10 @@ const { matchLanguages, languageSnapshot, uiLanguage, chooseLanguage, subscribeL
   await import("../src/i18n/locale.ts");
 const { tr, labels } = await import("../src/i18n/text.ts");
 const { installDiagnostic } = await import("../src/lib/deps.ts");
-const { buildChapterCutPlan, resolveSplitOutputs, buildMkvSplitRequest } = await import("../src/lib/mkvSplit.ts");
+const { describeChapterOcrError } = await import("../src/lib/chapterOcr.ts");
+const { missingMkvTools, mkvToolSourceLabel, supportsFlacPackage } = await import("../src/lib/mkvTools.ts");
+const { buildChapterCutPlan, resolveSplitOutputs, buildMkvSplitRequest, describeMkvSplitError } =
+  await import("../src/lib/mkvSplit.ts");
 const { genericStallBannerModel, hkBannerModel } = await import("../src/lib/bdrip.ts");
 
 function storageEvent(name) {
@@ -153,6 +156,52 @@ test("chapter names and cut points reaching mkvmerge are independent of UI label
     [{ startNs: 9_000_000_000, endNs: 29_000_000_000 }],
     [{ startNs: 29_000_000_000, endNs: null }],
   ]);
+});
+
+test("optional MKV tools do not block chapter editing or ordinary splitting", () => {
+  const basic = { available: true, mkvmergeAvailable: true };
+  const missing = { ...basic, mkvextractAvailable: false, flacAvailable: false };
+  for (const purpose of ["chapters", "split", "environment"]) {
+    for (const status of [null, basic]) assert.ok(!Object.values(missingMkvTools(status, purpose)).some(Boolean));
+  }
+  assert.ok(!Object.values(missingMkvTools({ ...missing, mkvmergeAvailable: false }, "chapters")).some(Boolean));
+  const helpers = missingMkvTools({ ...missing, available: false }, "split");
+  assert.ok(!helpers.needMerge && !helpers.needPropedit && helpers.needFlac && helpers.needExtract);
+  assert.ok(missingMkvTools({ ...basic, mkvmergeAvailable: false }, "split").needMerge);
+  assert.ok(missingMkvTools({ ...basic, available: false }, "chapters").needPropedit);
+  assert.ok(supportsFlacPackage("windows-x86_64"));
+  for (const platform of ["linux-x86_64", "macos-aarch64", "windows-aarch64", null]) {
+    assert.ok(!supportsFlacPackage(platform));
+  }
+});
+
+test("MKV split errors follow the UI language and direct WebUI users to the server", (t) => {
+  t.after(() => chooseLanguage("system"));
+  for (const code of ["MKVTOOLNIX_DAMAGED", "MKVMERGE_NOT_FOUND", "MKVEXTRACT_NOT_FOUND", "FLAC_NOT_FOUND",
+    "MKV_SPLIT_AUDIO_FAILED", "MKV_SPLIT_SUBTITLE_FAILED", "MKV_SPLIT_TIMELINE_FAILED",
+    "MKV_SPLIT_VERIFY_FAILED", "MKV_SPLIT_UNSUPPORTED_TRACK"]) {
+    const raw = `[${code}] raw tool output`;
+    const copy = new Set();
+    for (const [locale, server] of [["zh-CN", "服务器"], ["ja", "サーバー"], ["en", "server"]]) {
+      chooseLanguage(locale);
+      const hint = describeMkvSplitError(raw);
+      assert.ok(hint && !hint.includes("raw tool output"), code);
+      copy.add(hint);
+      const web = describeMkvSplitError(raw, true);
+      if (!code.startsWith("MKV_SPLIT_")) assert.ok(web.includes(server), code);
+      if (code === "MKVTOOLNIX_DAMAGED") {
+        assert.equal(describeChapterOcrError(raw, true), web);
+        assert.ok(describeChapterOcrError("[MKVPROPEDIT_NOT_FOUND] x", true).includes(server));
+        assert.equal(mkvToolSourceLabel("configured_directory", "raw"), tr("指定目录"));
+      }
+      if (code === "MKVEXTRACT_NOT_FOUND") {
+        for (const text of [hint, web]) assert.ok(text.includes("mkvmerge") && text.includes("mkvextract"));
+      }
+      if (code === "FLAC_NOT_FOUND") assert.ok(web.includes("flac") && web.includes("PATH"));
+      if (code === "MKV_SPLIT_UNSUPPORTED_TRACK") assert.doesNotMatch(hint, /FLAC/i);
+    }
+    assert.equal(copy.size, 3, code);
+  }
 });
 
 test("stall notices use the event state, preserving the tool output only in diagnostics", (t) => {

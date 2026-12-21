@@ -14,6 +14,7 @@
 
 import { labels, tr } from "../i18n/text.ts";
 import { hasOrderedChapterMarks, isChapterScanFor } from "./chapterOcr.ts";
+import { MKV_SERVER_TOOL_HINTS } from "./mkvTools.ts";
 import type {
   ChapterMarkDto,
   ChapterScanDto,
@@ -1099,11 +1100,23 @@ export function buildMkvSplitRequest(
 
 /* ─── 错误提示 ─────────────────────────────────────────────────────────── */
 
-/** 后端稳定错误码 → 可操作中文提示。 */
+/** 后端稳定错误码 → 当前界面语言的操作提示。 */
 export const MKV_SPLIT_ERROR_HINTS: Readonly<Record<string, string>> = labels({
   MKVTOOLNIX_DAMAGED: "请在运行环境中修复 MKVToolNix，或选择已有目录。",
   MKVMERGE_NOT_FOUND:
     "未找到 mkvmerge。可直接安装 MKVToolNix，或在运行环境中选择已有目录。",
+  MKVEXTRACT_NOT_FOUND:
+    "未找到 mkvextract。请安装或修复 MKVToolNix，确保 mkvextract 与 mkvmerge 在同一目录。",
+  FLAC_NOT_FOUND:
+    "未找到 flac。请在 Windows x64 的运行环境中安装或修复 flac，或将系统安装的 flac 加入 PATH。",
+  MKV_SPLIT_AUDIO_FAILED:
+    "FLAC 音轨处理失败。请检查源音轨、flac 和可用磁盘空间。",
+  MKV_SPLIT_SUBTITLE_FAILED:
+    "字幕轨重建失败。请检查源字幕的格式和时间戳。",
+  MKV_SPLIT_TIMELINE_FAILED:
+    "无法确定实际视频切点。请检查源文件的时间戳和拆分范围。",
+  MKV_SPLIT_VERIFY_FAILED:
+    "拆分结果未通过校验。请查看错误详情并检查源文件和可用磁盘空间。",
   MKV_SPLIT_EXISTS:
     "目标文件已存在：请勾选「允许覆盖已有文件」，或修改输出文件名或目录后重试。",
   MKV_SPLIT_NOOP:
@@ -1111,7 +1124,7 @@ export const MKV_SPLIT_ERROR_HINTS: Readonly<Record<string, string>> = labels({
   MKV_SPLIT_CANCELLED:
     "分割已取消，未完成的临时文件已清理，已完成的输出文件已保留。",
   MKV_SPLIT_UNSUPPORTED_TRACK:
-    "当前 MKVToolNix 不支持拆分其中一条轨道。原文件未改动，可保留整片并用章节导航。",
+    "文件中有无法安全拆分的轨道。原文件未改动，可保留整片并用章节导航。",
   MKVMERGE_FAILED:
     "mkvmerge 分割失败，请检查磁盘空间、写入权限和源文件完整性。",
   MKV_SPLIT_RUNNING:
@@ -1124,9 +1137,10 @@ export function mkvSplitErrorCode(message: string): string | null {
   return match?.[1] ?? null;
 }
 
-/** 稳定错误码 → 可操作中文提示（未知码/无码返回 `null`，UI 原样展示后端文本）。 */
-export function describeMkvSplitError(raw: string): string | null {
+/** 未知码/无码返回 `null`，UI 原样展示后端文本。 */
+export function describeMkvSplitError(raw: string, isWebUi = false): string | null {
   const code = mkvSplitErrorCode(raw);
   if (code === null) return null;
+  if (isWebUi && MKV_SERVER_TOOL_HINTS[code]) return MKV_SERVER_TOOL_HINTS[code];
   return MKV_SPLIT_ERROR_HINTS[code] ?? null;
 }

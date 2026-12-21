@@ -6,6 +6,11 @@ use crate::deps::installer::{
 use crate::deps::manifest::{MKVTOOLNIX_ID, TrustMode, mkvtoolnix_spec};
 use crate::deps::test_support::TempDir;
 
+#[cfg(windows)]
+const EXTRACT_FILES: &[&str] = &["mkvextract.exe"];
+#[cfg(target_os = "linux")]
+const EXTRACT_FILES: &[&str] = &["mkvextract", "usr/bin/mkvextract"];
+
 // 生成真实容器，内容仅为目标文件名。单测不联网、不运行包内程序。
 #[cfg(windows)]
 fn package(spec: &ComponentSpec, unsafe_entry: bool) -> Vec<u8> {
@@ -77,7 +82,7 @@ fn fixture(unsafe_entry: bool) -> (ComponentSpec, Vec<u8>) {
 }
 
 #[test]
-fn online_installs_both_clis_once_and_offline_repairs_each_pin() {
+fn online_installs_three_clis_once_and_offline_repairs_each_pinned_file() {
     let tmp = TempDir::new("mkvtoolnix");
     let (spec, bytes) = fixture(false);
     let offline = tmp.write("original.bin", &bytes);
@@ -121,13 +126,13 @@ fn online_installs_both_clis_once_and_offline_repairs_each_pin() {
             .unwrap()
             .already_installed
     );
-    for file in EXECUTABLES.iter().copied().chain(
-        spec.files
-            .iter()
-            .map(String::as_str)
-            .filter(|name| name.starts_with("usr/lib/"))
-            .take(1),
-    ) {
+    for &name in EXTRACT_FILES {
+        assert!(spec.required_files.iter().any(|file| file == name));
+        let mut unpinned = spec.clone();
+        assert!(unpinned.pinned_binaries.remove(name).is_some());
+        assert!(verify(&dir, &unpinned).is_err());
+    }
+    for file in spec.pinned_binaries.keys() {
         fs::write(dir.join(file), b"corrupt").unwrap();
         assert!(verify(&dir, &spec).is_err());
         assert!(
@@ -149,6 +154,44 @@ fn online_installs_both_clis_once_and_offline_repairs_each_pin() {
     ));
     assert_eq!(fetcher.request_count(), 1);
     assert_eq!(fs::read(&offline).unwrap(), bytes);
+}
+
+#[test]
+fn same_package_upgrades_two_tool_install_offline_and_preserves_manual_tools() {
+    let tmp = TempDir::new("mkvtoolnix-upgrade");
+    let (spec, bytes) = fixture(false);
+    let offline = tmp.write("original.bin", &bytes);
+    let deps = tmp.mkdir("deps");
+    let fetcher = MockFetcher::new();
+    let installer = Installer::new(&fetcher, &deps);
+    let install = || installer.install_offline(&spec, &offline, &mut |_| {});
+    let manual = tmp.write(
+        &format!("deps/{MKVTOOLNIX_ID}/{}", EXECUTABLES[0]),
+        b"manual",
+    );
+    let original = install().unwrap();
+
+    // 保留已安装记录、版本及整包摘要，仅还原旧版实际安装的文件布局。
+    for &name in EXTRACT_FILES {
+        fs::remove_file(original.target.join(name)).unwrap();
+    }
+    #[cfg(target_os = "linux")]
+    for name in ["mkvmerge", "mkvpropedit"] {
+        fs::write(
+            original.target.join(name),
+            LAUNCHER.replace("|mkvextract", ""),
+        )
+        .unwrap();
+    }
+    assert!(verify(&original.target, &spec).is_err());
+    let upgraded = install().unwrap();
+    assert!(upgraded.verified && !upgraded.already_installed);
+    assert_eq!(upgraded.sha256, original.sha256);
+    assert_eq!(upgraded.target, original.target);
+    verify(&upgraded.target, &spec).unwrap();
+    assert!(install().unwrap().already_installed);
+    assert_eq!(fs::read(manual).unwrap(), b"manual");
+    assert_eq!(fetcher.request_count(), 0);
 }
 
 #[cfg(target_os = "linux")]
@@ -176,10 +219,12 @@ fn links_cannot_redirect_cleanup_publication_or_verification() {
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
     fs::remove_file(component).unwrap();
     let dir = install().unwrap().target;
-    let tool = dir.join("mkvmerge");
-    fs::set_permissions(&tool, fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(verify(&dir, &spec).is_err());
-    assert!(!install().unwrap().already_installed);
+    for name in EXECUTABLES {
+        let tool = dir.join(name);
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(verify(&dir, &spec).is_err());
+        assert!(!install().unwrap().already_installed);
+    }
     fs::rename(dir.join("usr/lib"), outside.join("lib")).unwrap();
     symlink(outside.join("lib"), dir.join("usr/lib")).unwrap();
     assert!(verify(&dir, &spec).is_err());
@@ -200,15 +245,20 @@ fn rejects_unsafe_archive_bad_pin_and_replaced_offline_file_before_publication()
         ))
     ));
     let (spec, bytes) = fixture(false);
-    fs::write(&path, &bytes).unwrap();
-    let mut wrong = spec.clone();
-    wrong
-        .pinned_binaries
-        .insert(EXECUTABLES[1].into(), "0".repeat(64));
+    fs::write(&path, &bytes[..bytes.len() - 1]).unwrap();
     assert!(matches!(
-        installer.install_offline(&wrong, &path, &mut |_| {}),
-        Err(InstallError::Verify(DownloadError::Sha256Mismatch { .. }))
+        installer.install_offline(&spec, &path, &mut |_| {}),
+        Err(InstallError::Verify(DownloadError::SizeMismatch { .. }))
     ));
+    fs::write(&path, &bytes).unwrap();
+    for &name in EXECUTABLES {
+        let mut wrong = spec.clone();
+        wrong.pinned_binaries.insert(name.into(), "0".repeat(64));
+        assert!(matches!(
+            installer.install_offline(&wrong, &path, &mut |_| {}),
+            Err(InstallError::Verify(DownloadError::Sha256Mismatch { .. }))
+        ));
+    }
     let mut swapped = bytes;
     swapped[0] ^= 1;
     let result = installer.install_offline(&spec, &path, &mut |event| {

@@ -19,6 +19,7 @@
  */
 
 import { labels, tr } from "../i18n/text.ts";
+import { MKV_SERVER_TOOL_HINTS } from "./mkvTools.ts";
 import type {
   BdRipOutputDto,
   BdSourceKind,
@@ -1664,14 +1665,15 @@ export const CHAPTER_ERROR_HINTS: Readonly<Record<string, string>> = labels({
   MKVPROPEDIT_TIMEOUT: "mkvpropedit 超时，请关闭占用该 MKV 的播放器后重试。",
 });
 
-export function describeChapterOcrError(message: string): string | null {
+export function describeChapterOcrError(message: string, isWebUi = false): string | null {
   const code = chapterErrorCode(message);
   if (code === null) return null;
+  if (isWebUi && MKV_SERVER_TOOL_HINTS[code]) return MKV_SERVER_TOOL_HINTS[code];
   return CHAPTER_ERROR_HINTS[code] ?? null;
 }
 
 /** 部分稳定码也会在写入阶段使用；读取 MKV 时不提示用户重扫原盘或更改写入权限。 */
-export function describeChapterScanError(message: string, embedded: boolean): string | null {
+export function describeChapterScanError(message: string, embedded: boolean, isWebUi = false): string | null {
   if (embedded) {
     switch (chapterErrorCode(message)) {
       case "CHAPTERS_EMPTY": return tr("此 MKV 没有内嵌章节。");
@@ -1680,5 +1682,5 @@ export function describeChapterScanError(message: string, embedded: boolean): st
       case "MKV_UNSUPPORTED": return tr("请选择含有效章节的 MKV，或改用原盘 MPLS。");
     }
   }
-  return describeChapterOcrError(message);
+  return describeChapterOcrError(message, isWebUi);
 }

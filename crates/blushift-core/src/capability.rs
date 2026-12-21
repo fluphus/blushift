@@ -1967,6 +1967,9 @@ pub struct HostFeatureFlagsDto {
     pub title_thumbnails: bool,
     pub chapter_tools: bool,
     pub mkv_split: bool,
+    /// Host implements these split modes. Actual tool availability is per installation.
+    pub mkv_split_flac: bool,
+    pub mkv_split_subtitles: bool,
     pub metadata_scrape: bool,
 }
 
@@ -2012,6 +2015,8 @@ fn features_for(host: HostKind) -> HostFeatureFlagsDto {
         // Chapter scan/apply and MKV split are available on every host.
         chapter_tools: true,
         mkv_split: true,
+        mkv_split_flac: true,
+        mkv_split_subtitles: true,
         metadata_scrape: desktop || webui || matches!(host, HostKind::HeadlessDaemon),
     }
 }

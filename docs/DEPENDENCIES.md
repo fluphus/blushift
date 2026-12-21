@@ -10,7 +10,8 @@ Open **Components** on the desktop or run `blushift-cli tools --json` to check t
 | Navigate BD-J menus | Java runtime and matching libbluray JARs | The Windows bundle uses Temurin 8u514-b01 and the JARs from the mpv build. On Windows, BD-J may require the x64 Microsoft Visual C++ v14 Redistributable. Navigation also depends on disc and player support. |
 | Save video or create a video disc backup | [MakeMKV](https://www.makemkv.com/) | Install separately. Blushift detects local installations. Follow the [Linux instructions](https://www.makemkv.com/forum/viewtopic.php?f=3&t=224) for Linux. |
 | Rip audio CDs | cyanrip and FLAC tools | Install via the Windows component manager or use tools available to your system. Check the drive's offset before your first rip. |
-| Split MKV or write chapters | MKVToolNix | On Windows x64 and Linux x64, install the command-line tools on demand. Alternatively, select an existing directory with `mkvmerge` and `mkvpropedit`. |
+| Split MKV or write chapters | MKVToolNix | Install the tools on demand on Windows x64 or Linux x64. You can also select an existing directory with `mkvmerge` and `mkvpropedit`. |
+| Split an MKV containing FLAC | MKVToolNix with `mkvextract`, plus Xiph `flac` | Use the Windows component manager or install `flac` on the host. Linux users can install `mkvtoolnix` and `flac` together from their distribution. Docker includes both. |
 | Read chapter names | Windows OCR, PaddleOCR or an optional vision service | [Menu recognition](CHAPTER-OCR.md) describes language packs, local models, credential storage and what leaves your device. |
 | Back up PS1 / PS2 discs | redumper b780 | Available on demand for Windows x64 and Linux x64. Confirm the tool and checksum before use. [Backup instructions](PS-DISC-WORKFLOW.md) |
 | Back up PS3 discs | Built-in reader and exporter | Raw backup needs no external tool. Disc-level decryption requires a suitable key and explicit approval. [Supported sources](PS3-SUPPORT.md) |
@@ -23,7 +24,9 @@ The Windows user data root is normally `%LOCALAPPDATA%\Blushift`. On Linux it is
 
 Managed downloads are checked against the pinned size and SHA-256. The installer verifies the selected executable files and supporting libraries for MKVToolNix and redumper. Neither tool is part of the default bulk installation. For an offline installation, use the matching upstream package. A modified archive cannot override the pinned checksums for these tools.
 
-The managed Linux MKVToolNix build extracts the required programs and libraries from the official AppImage. It runs without FUSE and requires x86-64 glibc 2.28 or newer, the system loader, `/bin/sh`, libgcc, libstdc++, GMP and zlib. If you use an existing installation, both programs must be executable. Clearing the selected directory restores automatic discovery.
+The managed Linux MKVToolNix build extracts the required programs and libraries from the official AppImage. It runs without FUSE and requires x86-64 glibc 2.28 or newer, the system loader, `/bin/sh`, libgcc, libstdc++, GMP and zlib. Clearing the selected directory restores automatic discovery.
+
+An older managed installation with only two tools needs **Repair** to pass the new integrity check. If you choose your own directory, only FLAC splits need an executable `mkvextract` next to `mkvmerge`. For 32-bit audio, use Xiph `flac` 1.4 or newer. The WebUI uses tools on the server. The CLI accepts `--mkvmerge PATH` and `--flac PATH`. You can also set `BLUSHIFT_FLAC_EXE` or `BLUSHIFT_FLAC_PATH` on the host.
 
 Blushift does not distribute MakeMKV, its registration data, libmmbd or KEYDB. Where supported, the player can use LibMMBD from a local MakeMKV installation. Keep a backup before updating local key databases. A successful download does not establish that a particular disc is readable.
 

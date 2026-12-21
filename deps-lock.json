@@ -99,7 +99,7 @@
     "mkvtoolnix-win-x64": {
       "componentId": "mkvtoolnix",
       "version": "104.0",
-      "displayName": "MKVToolNix 104.0（mkvmerge / mkvpropedit，可选）",
+      "displayName": "MKVToolNix 104.0（mkvmerge / mkvpropedit / mkvextract，可选）",
       "links": {
         "vendorPage": "https://mkvtoolnix.download/",
         "downloadPage": "https://mkvtoolnix.download/downloads.html#windows",
@@ -127,6 +127,7 @@
       "pinnedBinaries": {
         "mkvmerge.exe": "e95ad4c93fc8a070ba7e0f2da070c65b2dd98f9660569f3edea717416fb34c4e",
         "mkvpropedit.exe": "85cf5ef92f81e456aa86687e035d8f469b200717aee0555e1c36a8a241fa7883",
+        "mkvextract.exe": "0d98c59a93bf33842a763cb3d06718c37f4a9cf76c2f1ea08eeea9ca94d3c1f3",
         "COPYING.txt": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
         "README.txt": "6a6fdfd164b9cfc0f3f12f649e3ba39fe1c91a04012e5af9f28a729fd5655b3f",
         "licenses/Boost-1.0.txt": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566",
@@ -140,6 +141,7 @@
       "files": [
         "mkvtoolnix/mkvmerge.exe=>mkvmerge.exe",
         "mkvtoolnix/mkvpropedit.exe=>mkvpropedit.exe",
+        "mkvtoolnix/mkvextract.exe=>mkvextract.exe",
         "mkvtoolnix/doc/COPYING.txt=>COPYING.txt",
         "mkvtoolnix/doc/README.txt=>README.txt",
         "mkvtoolnix/doc/licenses/Boost-1.0.txt=>licenses/Boost-1.0.txt",
@@ -153,14 +155,15 @@
       "requiredFiles": [
         "mkvmerge.exe",
         "mkvpropedit.exe",
+        "mkvextract.exe",
         "COPYING.txt"
       ],
-      "note": "按需从官方便携包提取两个 CLI 及许可文件，仅以独立进程调用。不随应用分发。再分发须附许可及对应源码，包括第三方依赖。"
+      "note": "按需从官方便携包提取三个 CLI 及许可文件，仅以独立进程调用。不随应用分发。再分发须附许可及对应源码，包括第三方依赖。"
     },
     "mkvtoolnix-linux-x64": {
       "componentId": "mkvtoolnix",
       "version": "104.0",
-      "displayName": "MKVToolNix 104.0（mkvmerge / mkvpropedit，可选）",
+      "displayName": "MKVToolNix 104.0（mkvmerge / mkvpropedit / mkvextract，可选）",
       "links": {
         "vendorPage": "https://mkvtoolnix.download/",
         "downloadPage": "https://mkvtoolnix.download/downloads.html#appimage",
@@ -186,10 +189,12 @@
       ],
       "sourceArchiveUrl": "https://mkvtoolnix.download/sources/mkvtoolnix-104.0.tar.xz",
       "pinnedBinaries": {
-        "mkvmerge": "9ea15cc1cd771af2e54e6a983b870264e2414ec2d1fc9d8a5667e1e77e4cd203",
-        "mkvpropedit": "9ea15cc1cd771af2e54e6a983b870264e2414ec2d1fc9d8a5667e1e77e4cd203",
+        "mkvmerge": "d2af1c7bcb3b4687a946cb89840357d1d6cee2cf2a5b1c3f1a6ce3a928d8eb93",
+        "mkvpropedit": "d2af1c7bcb3b4687a946cb89840357d1d6cee2cf2a5b1c3f1a6ce3a928d8eb93",
+        "mkvextract": "d2af1c7bcb3b4687a946cb89840357d1d6cee2cf2a5b1c3f1a6ce3a928d8eb93",
         "usr/bin/mkvmerge": "ee2d258cb43bf19b52101f429091a38217e542cee29a9722523a1c88e8fccb99",
         "usr/bin/mkvpropedit": "27c092e57190dd3fdc562fe15f453f05d41446f1a8dbdd4f5efe61024116f686",
+        "usr/bin/mkvextract": "c5f026b002dfdd77bdd13b804e9c3f31ded056d60603fbeb936f8a91f5a4104d",
         "usr/lib/libFLAC.so.8": "fe38be45263368b5103c2d32f879c64cb6c410a7d4e935e6e4a373e86749d358",
         "usr/lib/libQt6Core.so.6": "1bf4d869aebd556e51eee1832f7ce534c219bfd5405b6a2e7999a4cd9293c134",
         "usr/lib/libboost_atomic.so.1.85.0": "831518b70605b60f3743023484a30982bebe2ab96072b5c1f311a70b6623b965",
@@ -217,6 +222,7 @@
       "files": [
         "usr/bin/mkvmerge",
         "usr/bin/mkvpropedit",
+        "usr/bin/mkvextract",
         "usr/lib/libFLAC.so.8",
         "usr/lib/libQt6Core.so.6",
         "usr/lib/libboost_atomic.so.1.85.0",
@@ -243,11 +249,13 @@
       "requiredFiles": [
         "mkvmerge",
         "mkvpropedit",
+        "mkvextract",
         "usr/bin/mkvmerge",
         "usr/bin/mkvpropedit",
+        "usr/bin/mkvextract",
         "COPYING.txt"
       ],
-      "note": "按需从官方 AppImage 提取两个 CLI 及所需动态库，以独立进程调用，无需 FUSE。需 x86-64 glibc 2.28+、/bin/sh、zlib、GMP 和 GCC / C++ 运行库。不随应用分发。再分发须附许可及对应源码，包括第三方依赖。"
+      "note": "按需从官方 AppImage 提取三个 CLI 及所需动态库，以独立进程调用，无需 FUSE。需 x86-64 glibc 2.28+、/bin/sh、zlib、GMP 和 GCC / C++ 运行库。不随应用分发。再分发须附许可及对应源码，包括第三方依赖。"
     },
     "mpv": {
       "version": "0.42.0",

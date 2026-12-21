@@ -52,13 +52,13 @@ The script covers the Rust core, engine, standalone server, CLI, desktop shell a
 
 Under WSL, a Windows mount can report every file as executable. Run the tests from the Linux filesystem or set `BLUSHIFT_TEST_TMP` to a writable Linux directory such as `/tmp` so the core tool-discovery tests exercise real Unix permissions.
 
-To test chapter edits, lossless splitting, handling of unsupported tracks, restarting the server and writing episode NFO files, install the MKVToolNix command-line tools and `flac`. Run the following from the repository root after building the frontend.
+To test chapter edits, lossless splitting, server restarts and episode NFO files, install `mkvmerge`, `mkvextract`, `mkvpropedit` and `flac`. Run the following from the repository root after building the frontend.
 
 ```sh
 BLUSHIFT_REQUIRE_DIST=1 cargo build --locked --manifest-path linux-headless/Cargo.toml
 python3 -B linux-headless/tests/check_media_workflow.py linux-headless/target/debug/blushift-linux-headless
 ```
 
-The test uses a synthetic six-second file, a temporary XDG data directory and loopback HTTP. It runs the CLI and WebUI under the C locale with multilingual paths and checks the result independently with `mkvextract`. It also checks the manual server mode and compares both the original and gzip-encoded HTTP assets with the local production build.
+The test runs the CLI and WebUI under the C locale with multilingual paths, an isolated XDG data directory and loopback HTTP. It generates short MKVs, compares decoded FLAC samples and video frames against the originals, and checks text and PGS subtitles across cuts and joined ranges. It also verifies manual server mode and compares both the original and gzip-encoded HTTP assets with the local production build.
 
 For a server-only change you can also run `cargo test --locked --manifest-path linux-headless/Cargo.toml`. A missing frontend prevents the live WebUI tests from exercising the complete interface.

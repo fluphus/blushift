@@ -32,6 +32,8 @@ For multiple drives, enable **Auto Backup** and choose an action on each drive. 
 
 **Linux x64 NAS** · Run `docker compose up -d --build` from the repository root. The [Docker guide](docs/DOCKER.md) covers signing in, mounting output folders and passing through a drive. The default WebUI listens on the host at `127.0.0.1:17890`. No drives are passed through by default. Install MakeMKV separately for video extraction.
 
+**Splitting an MKV with FLAC audio** works on desktop, in the WebUI and from the CLI. Blushift copies the video, cuts FLAC at the actual video boundaries and verifies the lossless audio. A subtitle that spans a cut continues in the next episode, including Blu-ray PGS. Use the built-in installer on Windows x64. On Linux, install `flac` and MKVToolNix with `mkvextract` on the host. The Docker image includes both. See [tools and setup](docs/DEPENDENCIES.md).
+
 ## Build from source
 
 Use current stable Rust, Node.js 22.18 or later in the 22.x line, and npm. The desktop app also needs the [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/) for your platform. Run each example from the repository root.

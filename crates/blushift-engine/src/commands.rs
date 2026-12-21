@@ -3017,6 +3017,8 @@ fn percent_of(downloaded: u64, total: Option<u64>) -> Option<f64> {
 /// 与介质无关的公开型号信息。枚举不返回序列号或设备路径。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DriveIdentitySummary {
+    #[serde(skip)]
+    policy_key: Option<String>,
     /// 设备报告的厂商，未知为空字符串。
     pub vendor: String,
     /// 产品型号。
@@ -3025,10 +3027,77 @@ pub struct DriveIdentitySummary {
     pub revision: String,
 }
 
+// The drive letter, Linux slot, firmware and current volume may all change. Only
+// persist a digest of a usable hardware identifier. Never group by model alone.
+fn device_policy_key(vendor: &str, model: &str, serial: &str) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let serial = serial.trim();
+    if !(4..=256).contains(&serial.len()) || serial.chars().any(char::is_control) {
+        return None;
+    }
+    // Some USB bridges report the same factory value for every drive. Never
+    // let a rule for one of them silently enable automatic work on another.
+    let compact: String = serial
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    let id = compact
+        .strip_prefix("naa")
+        .or_else(|| compact.strip_prefix("eui"))
+        .filter(|suffix| suffix.len() >= 16 && suffix.bytes().all(|b| b.is_ascii_hexdigit()))
+        .unwrap_or(&compact);
+    if id.len() < 4
+        || id.bytes().all(|b| matches!(b, b'0' | b'f'))
+        || id.bytes().all(|b| b == id.as_bytes()[0])
+        || matches!(
+            id,
+            "unknown"
+                | "none"
+                | "null"
+                | "default"
+                | "notspecified"
+                | "notavailable"
+                | "serialnumber"
+                | "tobefilledbyoem"
+                | "123456"
+                | "12345678"
+                | "123456789"
+                | "1234567890"
+                | "0123456789"
+                | "0123456789abcdef"
+                | "123456789abcdef"
+                | "123456789012"
+                | "1234567890123456"
+        )
+    {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    for part in ["blushift-drive-v1", vendor.trim(), model.trim(), serial] {
+        hash.update(part.as_bytes());
+        hash.update([0]);
+    }
+    Some(format!(
+        "device:{}",
+        crate::hash_manifest::hex_lower(&hash.finalize())
+    ))
+}
+
+pub(crate) fn drive_policy_key(slot: char) -> String {
+    query_drive_identity(slot)
+        .and_then(|identity| identity.policy_key)
+        .unwrap_or_else(|| format!("slot:{}", format_drive_id(slot)))
+}
+
 #[cfg(windows)]
 fn query_drive_identity(slot: char) -> Option<DriveIdentitySummary> {
     let identity = crate::cd::probe_win32::optical_device_identity(slot)?;
     Some(DriveIdentitySummary {
+        policy_key: identity
+            .serial_number
+            .as_deref()
+            .and_then(|serial| device_policy_key(&identity.vendor, &identity.product, serial)),
         vendor: identity.vendor,
         product: identity.product,
         revision: identity.revision,
@@ -3037,9 +3106,15 @@ fn query_drive_identity(slot: char) -> Option<DriveIdentitySummary> {
 
 #[cfg(target_os = "linux")]
 fn query_drive_identity(slot: char) -> Option<DriveIdentitySummary> {
-    let identity =
-        crate::linux_hw::read_sysfs_identity(crate::linux_hw::sr_index_for_drive(slot)?)?;
+    let index = crate::linux_hw::sr_index_for_drive(slot)?;
+    let identity = crate::linux_hw::read_sysfs_identity(index)?;
+    let policy_key = ["serial", "wwid"].into_iter().find_map(|attribute| {
+        let value =
+            std::fs::read_to_string(format!("/sys/block/sr{index}/device/{attribute}")).ok()?;
+        device_policy_key(&identity.vendor, &identity.model, &value)
+    });
     Some(DriveIdentitySummary {
+        policy_key,
         vendor: identity.vendor,
         product: identity.model,
         revision: identity.revision,
@@ -3059,6 +3134,7 @@ fn query_drive_identity(_slot: char) -> Option<DriveIdentitySummary> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DriveSummary {
+    pub policy_key: String,
     /// 大写盘符字母（不含冒号，如 `"F"`；与 `DiscInfoDto.driveLetter` 一致）。
     pub drive: String,
     /// 只读系统设备信息，空托盘仍可用。权限不足或设备不提供时省略。
@@ -3090,6 +3166,10 @@ impl VolumeMetadata {
             Self::Unavailable(MediaPresence::Unknown) => (false, None, None),
         };
         DriveSummary {
+            policy_key: identity
+                .as_ref()
+                .and_then(|i| i.policy_key.clone())
+                .unwrap_or_else(|| format!("slot:{}", format_drive_id(slot))),
             drive: format_drive_id(slot),
             identity,
             ready,
@@ -10706,6 +10786,7 @@ fn cd_rip_worker(
     };
     use crate::cd::probe_win32::Win32CdProbe;
 
+    crate::capture_history::begin(&job_id, "cd", &request.output_dir, None);
     let job_scope = crate::cd::job_guard::JobScope::install();
     let mut extra_warnings = Vec::new();
     let env = ProbeEnv::from_process();
@@ -10950,6 +11031,7 @@ fn finish_cd_job(
     }
     // 先落状态再发终态事件：前端收到 done/error/cancelled 后会立刻调用 `cd_job_status`
     // 读取 last，若顺序反过来会读到「active 已空但 last 还是上一个任务」的中间态。
+    crate::capture_history::finish_cd(&last, event.phase == "cancelled");
     state_ref.finish(last);
     runtime.emit(CD_EVENT, &event);
 }
@@ -13598,6 +13680,8 @@ impl DiscListTitlesRequest {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BdRipRequestDto {
+    /// Optional binding to the selection shown by disc_list_titles.
+    pub expected_layout_key: Option<String>,
     /// 物理光驱盘符（`F` / `F:`；后端统一大写）。三选一。
     pub drive: Option<String>,
     /// ISO 镜像绝对路径。三选一。
@@ -16815,7 +16899,11 @@ fn disc_list_titles_blocking(
         probe_retry_rounds: retry_rounds,
         salvaged,
     };
-    let dto = makemkv_titles::build_titles_dto(&disc, &parser, &context);
+    let mut dto = makemkv_titles::build_titles_dto(&disc, &parser, &context);
+    if matches!(dto.disc.media_kind, crate::makemkv::MediaKind::BluRay) {
+        dto.guide.labels = crate::disc::bdmt::read_titles(&dto.source, resolved.drive);
+    }
+    dto.drive = resolved.drive.map(format_drive_id);
     let cache_key = if parsed.hint.is_none() {
         disc_list_cache_key(&resolved.drive.map(BdSourceHint::Drive), &parsed)
     } else {
@@ -17291,8 +17379,22 @@ pub(crate) fn makemkv_rip_start_blocking(
         return Err(error);
     }
     // 物理盘在目标租约保护下进行就绪预检及 DRV 映射，映射可由取消令牌/Job Object 终止。
-    let resolved = match resolve_bd_source(&exe, &parsed.hint, begin.job.clone(), &begin.cancel) {
-        Ok(resolved) => resolved,
+    let resolution = resolve_bd_source(&exe, &parsed.hint, begin.job.clone(), &begin.cancel)
+        .and_then(|resolved| {
+            let table = state_ref.cache_lock().snapshot_for(
+                &resolved.source.to_arg(),
+                resolved.drive.map(format_drive_id).as_deref(),
+                request.expected_layout_key.as_deref(),
+            );
+            if request.expected_layout_key.is_some() && table.is_none() {
+                return Err(
+                    "[DISC_LAYOUT_CHANGED] 视频列表已变化或过期，请重新读取后再保存。".to_string(),
+                );
+            }
+            Ok((resolved, table))
+        });
+    let (resolved, table) = match resolution {
+        Ok(bound) => bound,
         Err(error) => {
             // 启动前失败：写入最近结果（前端可从 last 读取），再 reject。
             let finished_at = crate::deps::manifest::system_time_to_iso8601(SystemTime::now());
@@ -17357,6 +17459,7 @@ pub(crate) fn makemkv_rip_start_blocking(
                 worker_job,
                 worker_cli,
                 worker_retry_policy,
+                table,
             );
         });
     if let Err(error) = spawn_result {
@@ -17537,6 +17640,7 @@ fn bdrip_worker(
     job: Option<std::sync::Arc<crate::cd::job_guard::ProcessJob>>,
     cli: RipCliOptions,
     retry_policy: crate::makemkv::rip::TitleRetryPolicy,
+    table: Option<crate::makemkv::cache::CaptureTable>,
 ) {
     // R126：抓取进程登记到自有子进程注册表（drive 可映射时；退出/取消/失败由 runner 注销）。
     let spawner = RealSpawner::new(exe, job).with_owned_child(
@@ -17548,6 +17652,7 @@ fn bdrip_worker(
     // R63 Major 4：RAII 守卫；正常收尾后 disarm，任何 panic/提前 return 都会在 Drop 中
     // 强制写 last 终态 + 释放任务槽位与设备租约。
     let mut guard = BdRipWorkerGuard::new(runtime.clone(), job_id.clone(), plan.clone(), drive);
+    crate::capture_history::begin(&job_id, "mkv", &plan.output_dir, table);
     let state = &runtime.bd_rip;
     let state_ref: &BdRipState = state;
     let mut on_signal = |signal: RipSignal| {
@@ -17821,6 +17926,7 @@ fn finish_bdrip_job(
         ),
     );
     // 先落状态再发终态事件：前端收到 done/partial/error/cancelled 后立刻读 last。
+    crate::capture_history::finish_mkv(&last);
     state_ref.finish(last);
     // R64：终态后不再展示「停滞中」横幅（stalled=false），HK 曾停滞仍通过 outcome.hk 展示摘要。
     let event = BdRipEventDto {
@@ -20628,6 +20734,12 @@ fn makemkv_backup_worker(
     );
     let clock = RealClock;
     let mut guard = BackupWorkerGuard::new(runtime.clone(), job_id.clone(), plan.clone(), drive);
+    let table = runtime.bd_rip.cache_lock().snapshot_for(
+        &plan.source.to_arg(),
+        drive.map(format_drive_id).as_deref(),
+        None,
+    );
+    crate::capture_history::begin(&job_id, "backup", &plan.destination, table);
     let state = &runtime.bd_backup;
     let state_ref: &BdBackupState = state;
     let outcome = {
@@ -20700,6 +20812,7 @@ fn finish_backup_job(
         result: Some(result),
     };
     // 先落状态再发终态事件：前端收到 done/failed/cancelled 后立刻读 last。
+    crate::capture_history::finish_backup(&last);
     state_ref.finish(last);
     let event = MakemkvBackupEventDto {
         job_id: job_id.to_string(),
@@ -21386,6 +21499,7 @@ mod drive_summary_tests {
             summaries,
             vec![
                 DriveSummary {
+                    policy_key: "slot:B".into(),
                     drive: "B".to_string(),
                     identity: None,
                     ready: true,
@@ -21393,6 +21507,7 @@ mod drive_summary_tests {
                     label: None,
                 },
                 DriveSummary {
+                    policy_key: "slot:A".into(),
                     drive: "A".to_string(),
                     identity: None,
                     ready: true,
@@ -21400,6 +21515,7 @@ mod drive_summary_tests {
                     label: Some("MOVIE".to_string()),
                 },
                 DriveSummary {
+                    policy_key: "slot:C".into(),
                     drive: "C".to_string(),
                     identity: None,
                     ready: false,
@@ -21432,6 +21548,7 @@ mod drive_summary_tests {
             summaries,
             vec![
                 DriveSummary {
+                    policy_key: "slot:sr0".into(),
                     drive: "sr0".to_string(),
                     identity: None,
                     ready: true,
@@ -21439,6 +21556,7 @@ mod drive_summary_tests {
                     label: Some("MOVIE".to_string()),
                 },
                 DriveSummary {
+                    policy_key: "slot:sr10".into(),
                     drive: "sr10".to_string(),
                     identity: None,
                     ready: false,
@@ -21446,6 +21564,7 @@ mod drive_summary_tests {
                     label: None,
                 },
                 DriveSummary {
+                    policy_key: "slot:sr9".into(),
                     drive: "sr9".to_string(),
                     identity: None,
                     ready: true,
@@ -21470,6 +21589,7 @@ mod drive_summary_tests {
             |slot| {
                 queried.push(slot);
                 (slot == empty).then(|| DriveIdentitySummary {
+                    policy_key: None,
                     vendor: "PIONEER".into(),
                     product: "BD-RW BDR-211M".into(),
                     revision: "1.53".into(),
@@ -21512,8 +21632,42 @@ mod drive_summary_tests {
     }
 
     #[test]
+    fn policy_keys_do_not_expose_serial_or_merge_drives_by_model() {
+        let first = device_policy_key("Vendor", "BD", "FAKE0001").unwrap();
+        assert!(!first.contains("FAKE0001"));
+        assert_eq!(first.len(), 71);
+        assert_eq!(
+            device_policy_key("Vendor ", "BD", "FAKE0001 "),
+            Some(first.clone())
+        );
+        assert_ne!(device_policy_key("Vendor", "BD", "FAKE0002"), Some(first));
+        for missing in [
+            "",
+            "00000000",
+            "unknown",
+            "FFFF",
+            "----",
+            "1111-1111",
+            "Not Specified",
+            "123456789",
+            "01-23-45-67-89-AB-CD-EF",
+            "naa.0000000000000000",
+            "eui.FFFFFFFFFFFFFFFF",
+            "TO BE FILLED BY O.E.M.",
+        ] {
+            assert!(
+                device_policy_key("Vendor", "BD", missing).is_none(),
+                "{missing}"
+            );
+        }
+        assert!(device_policy_key("Vendor", "BD", "naa.6001122334455667").is_some());
+        assert!(device_policy_key("Vendor", "BD", "BS-123456789").is_some());
+    }
+
+    #[test]
     fn drive_summary_serializes_camel_case_with_nullable_label() {
         let ready = DriveSummary {
+            policy_key: "slot:F".into(),
             drive: "F".to_string(),
             identity: None,
             ready: true,
@@ -21527,6 +21681,7 @@ mod drive_summary_tests {
         assert_eq!(value["label"], "MOVIE");
 
         let empty = DriveSummary {
+            policy_key: "slot:G".into(),
             drive: "G".to_string(),
             identity: None,
             ready: false,

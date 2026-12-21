@@ -1,4 +1,4 @@
-//! 写入已经在桌面端核对过的分集资料。写入不再联网，预览与落盘使用同一份数据。
+//! 写入已核对的分集资料。写入不再联网，预览与落盘使用同一份数据。
 
 use crate::metadata::bangumi::xml_escape;
 use serde::Deserialize;
@@ -20,6 +20,36 @@ pub struct EpisodeEntry {
     runtime_minutes: Option<u32>,
 }
 
+/// Only the receipt identifies a file on the host. A remote caller cannot
+/// supply a path, even as a fallback for an index that no longer exists.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecordedEpisode {
+    pub(crate) file_index: usize,
+    show_title: String,
+    season: u32,
+    episode: u32,
+    title: String,
+    plot: Option<String>,
+    aired: Option<String>,
+    runtime_minutes: Option<u32>,
+}
+
+impl RecordedEpisode {
+    pub(crate) fn bind(self, path: PathBuf) -> EpisodeEntry {
+        EpisodeEntry {
+            path,
+            show_title: self.show_title,
+            season: self.season,
+            episode: self.episode,
+            title: self.title,
+            plot: self.plot,
+            aired: self.aired,
+            runtime_minutes: self.runtime_minutes,
+        }
+    }
+}
+
 fn nfo_xml(entry: &EpisodeEntry) -> Result<String, String> {
     if entry.show_title.trim().is_empty()
         || entry.title.trim().is_empty()
@@ -27,6 +57,20 @@ fn nfo_xml(entry: &EpisodeEntry) -> Result<String, String> {
         || entry.show_title.len() > 4096
         || entry.plot.as_ref().is_some_and(|s| s.len() > 65536)
         || entry.aired.as_ref().is_some_and(|s| s.len() > 32)
+        || [
+            Some(entry.show_title.as_str()),
+            Some(entry.title.as_str()),
+            entry.plot.as_deref(),
+            entry.aired.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|text| {
+            text.chars().any(|c| {
+                (c < ' ' && !matches!(c, '\t' | '\n' | '\r'))
+                    || matches!(c, '\u{fffe}' | '\u{ffff}')
+            })
+        })
         || entry.episode == 0
         || entry.episode > 99999
         || entry.season > 9999

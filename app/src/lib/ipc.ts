@@ -6,7 +6,7 @@
  * - 命令分组和调用约定见 `docs/COMMAND-CONTRACT.md`。
  */
 
-import { labels } from "../i18n/text.ts";
+import { labels, tr } from "../i18n/text.ts";
 import { invoke } from "@tauri-apps/api/core";
 import { parseErrorCode } from "./format";
 import type {
@@ -16,6 +16,9 @@ import type {
   ArchiveEntryDto,
   ArchiveListDto,
   ArchiveRecordInput,
+  CaptureQuery,
+  CaptureRecord,
+  CheckedCapture,
   ArchiveRecordResultDto,
   ArchiveUpdatePatch,
   AutoUpdateRequestDto,
@@ -343,6 +346,34 @@ export interface DialogPickFileOptions {
   defaultPath?: string | null;
   /** 文件类型过滤器（第一项默认选中）；省略/null/空数组 = 显示所有文件。 */
   filters?: DialogFilter[] | null;
+}
+
+export function captureHistoryList(): Promise<CaptureRecord[]> {
+  return invoke<CaptureRecord[]>("capture_history_list");
+}
+
+export function captureHistoryCheck(query: CaptureQuery): Promise<CheckedCapture | null> {
+  return invoke<CheckedCapture | null>("capture_history_check", { query });
+}
+
+export async function captureHistoryWriteNfos(jobId: string, entries: EpisodeNfoEntry[]): Promise<string[]> {
+  const checked = await captureHistoryCheck({ kind: "job", jobId });
+  const changed = () => new Error(tr("抓取记录或文件已变化，请重新打开记录。"));
+  if (!checked || checked.record.jobId !== jobId) throw changed();
+  const indexes = new Map<string, number>();
+  checked.record.files.forEach((file, i) => {
+    indexes.set(file.path, indexes.has(file.path) ? -1 : i);
+  });
+  const batch = entries.map(({ path, ...info }) => {
+    const fileIndex = indexes.get(path);
+    if (fileIndex == null || fileIndex < 0 || !checked.available[fileIndex]) throw changed();
+    return { ...info, fileIndex };
+  });
+  return invoke<string[]>("capture_history_write_nfos", { jobId, entries: batch });
+}
+
+export function captureHistoryForget(jobId: string): Promise<void> {
+  return invoke<void>("capture_history_forget", { jobId });
 }
 
 /** `dialog_pick_folder` 选项（全部可选）。 */
@@ -1076,7 +1107,7 @@ export function makemkvRipStatus(): Promise<BdRipJobStatusDto> {
 /* ─── 章节名 OCR（单主轨；MPLS 时间 + 菜单 OCR + 写入 MKV）─────────────── */
 
 /**
- * 扫描 MPLS 章节时间（**时间唯一来源**；`timestampSource` 恒为 `"mpls"`）。
+ * 读取 MPLS 播放列表或 MKV 内嵌章节时间。MKV 不接受 mplsId。
  *
  * - `source`：盘符（`G`/`G:`）、BDMV 目录、`BDMV\PLAYLIST` 目录、`.mpls` 文件或蓝光 ISO
  *   （兼容抓取页的 `iso:`/`file:` 前缀）；
@@ -1224,7 +1255,8 @@ export function chapterSetToolDirectory(directory: string | null): Promise<Chapt
  * - `segments[].ranges[].startNs/endNs` 必须来自 {@link chapterScan}；前端不得输入任意时间；
  * - 一段输出可包含多个不连续范围（PlayItem 合并会保留多段拷贝）；
  * - 失败 reject 为 `[CODE] 中文说明`（`MKVMERGE_NOT_FOUND` / `MKV_SPLIT_EXISTS` /
- *   `MKV_SPLIT_NOOP` / `MKV_SPLIT_CANCELLED` / `MKVMERGE_FAILED` / `MKV_SPLIT_RUNNING`），
+ *   `MKV_SPLIT_NOOP` / `MKV_SPLIT_CANCELLED` / `MKV_SPLIT_UNSUPPORTED_TRACK` /
+ *   `MKVMERGE_FAILED` / `MKV_SPLIT_RUNNING`），
  *   可用 `lib/mkvSplit.ts::describeMkvSplitError` 配提示；
  * - 进度监听 {@link MKV_SPLIT_PROGRESS_EVENT}；取消用 {@link chapterMkvSplitCancel}。
  */
@@ -2082,7 +2114,7 @@ export function webuiMediaHandoff(path: string): Promise<MediaHandoffDto> {
  * 读取 Headless 设置 + 当前状态（不访问光驱、不启动任何任务）。
  *
  * 返回值包含设置（`settings`）、持久化路径（`settingsPath`）、读取/修复警告
- * （`warning`）与多光驱运行状态（活动 / 排队 / 倒计时 / 最近结果 / 最近事件）。
+ * （`warning`）与多光驱运行状态（活动 / 排队 / 倒计时 / 待选片 / 最近结果 / 最近事件）。
  */
 export function headlessSettingsGet(): Promise<HeadlessStatusDto> {
   return invoke<HeadlessStatusDto>("headless_settings_get");
@@ -2094,17 +2126,33 @@ export function headlessSettingsGet(): Promise<HeadlessStatusDto> {
  * - 后端校验 `mode` / `mkvScope` / `cdAudioMode` / 输出目录 / Webhook / CD 输出格式，
  *   非法时 reject `[HEADLESS_INVALID]`；
  * - 数值越界由后端按字段钳制；并发上限 1–4；
- * - 保存会取消「等待中」的自动开始（避免用旧设置启动），不会中断正在运行的任务。
+ * - 更改全局设置会取消倒计时。单独修改某台光驱的设置只取消受影响的待处理任务。
  */
-export function headlessSettingsSet(
+export async function headlessSettingsSet(
   settings: HeadlessSettings,
+  expectedRevision?: string,
 ): Promise<HeadlessStatusDto> {
-  return invoke<HeadlessStatusDto>("headless_settings_set", { settings });
+  try {
+    return await invoke<HeadlessStatusDto>("headless_settings_set", { settings, expectedRevision });
+  } catch (error) {
+    if (parseErrorCode(toErrorMessage(error)) === "HEADLESS_SETTINGS_CONFLICT") {
+      throw new Error(tr("部分设置已在别处更改。请重新载入设置，再修改并保存。"));
+    }
+    throw error;
+  }
 }
 
 /** 读取 Headless 当前状态（纯内存 + 设置文件读取；可在等待/运行期间轮询）。 */
 export function headlessStatus(): Promise<HeadlessStatusDto> {
   return invoke<HeadlessStatusDto>("headless_status");
+}
+
+/** 只处理指定光盘的选片请求。null 忽略本次，空数组不是忽略。 */
+export function headlessResolveReview(
+  reviewId: string,
+  titleIds: number[] | null,
+): Promise<HeadlessStatusDto> {
+  return invoke<HeadlessStatusDto>("headless_resolve_review", { reviewId, titleIds });
 }
 
 /**
@@ -2124,8 +2172,8 @@ export function headlessRunNow(
 /**
  * 取消 Headless 任务（V2：可选 `drive`）。
  *
- * - `drive = null`：取消所有等待中 / 排队中 / 运行中的任务；
- * - `drive = "F"`：只取消该光驱的等待 / 排队 / 活动任务；
+ * - `drive = null`：取消所有等待中 / 排队中 / 待选片 / 运行中的任务；
+ * - `drive = "F"`：只取消该光驱的等待 / 排队 / 待选片 / 活动任务；
  * - 没有匹配任务拒绝 `[HEADLESS_NO_ACTIVE_JOB]`。
  */
 export function headlessCancel(

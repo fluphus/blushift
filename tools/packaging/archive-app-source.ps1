@@ -14,7 +14,7 @@
 
     归档内容：
       - 从指定提交导出 app/、crates/、linux-headless/、scripts/、tools/、docs/、
-        .github/、锁文件、三种语言的 README、LICENSE、NOTICE 及 Git 属性和忽略规则。
+        Docker 与 Compose 配置、.github/、锁文件、三种语言的 README、LICENSE、NOTICE 及 Git 属性和忽略规则。
       - 仅收录被 Git 跟踪的文件，排除本机研究资料和缓存。
       - 归档根附加 SOURCE-INFO.json（版本/commit/导出方式）、SOURCE-OFFER.txt、
         THIRD-PARTY-SOURCES.md（第三方组件上游源码清单，含 cyanrip/libcdio 材料）。
@@ -35,7 +35,7 @@
 .EXAMPLE
     powershell -File tools/packaging/archive-app-source.ps1
     powershell -File tools/packaging/archive-app-source.ps1 -Commit HEAD -OutDir dist-packages
-    powershell -File tools/packaging/archive-app-source.ps1 -VerifyOnly -ArchivePath dist-packages\blushift-0.1.0-source.zip
+    powershell -File tools/packaging/archive-app-source.ps1 -VerifyOnly -ArchivePath dist-packages\blushift-0.2.0-source.zip
     powershell -File tools/packaging/archive-app-source.ps1 -AllowDirtySource   # 仅本地演练
 #>
 [CmdletBinding()]

@@ -63,6 +63,7 @@ pub mod codes {
 
     pub const MKVMERGE_NOT_FOUND: &str = "MKVMERGE_NOT_FOUND";
     pub const MKVMERGE_FAILED: &str = "MKVMERGE_FAILED";
+    pub const MKV_SPLIT_UNSUPPORTED_TRACK: &str = "MKV_SPLIT_UNSUPPORTED_TRACK";
     pub const MKV_SPLIT_INPUT_INVALID: &str = "MKV_SPLIT_INPUT_INVALID";
     pub const MKV_SPLIT_NOOP: &str = "MKV_SPLIT_NOOP";
     pub const MKV_SPLIT_EXISTS: &str = "MKV_SPLIT_EXISTS";
@@ -135,6 +136,9 @@ pub struct ChapterScanDto {
     pub total_duration_ns: u64,
     pub playitems: Vec<PlayItemDto>,
     pub chapters: Vec<ChapterMarkDto>,
+    /// One name per Matroska mark, with an empty string for an unnamed chapter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub embedded_names: Vec<String>,
     /// Total mark count (including link points / filtered marks).
     pub marks_total: usize,
     /// Filtered / out-of-range mark count.
@@ -210,6 +214,7 @@ pub fn scan_dto_from_result(result: mpls::ScanResult) -> ChapterScanDto {
                 duration_ns: chapter.duration_ns,
             })
             .collect(),
+        embedded_names: Vec::new(),
         marks_total: playlist.marks.len(),
         marks_ignored: playlist.marks.len().saturating_sub(playlist.chapters.len()),
         candidates: result
@@ -277,6 +282,17 @@ pub trait CommandRunner {
     fn run(&self, program: &Path, args: &[&str], timeout: Duration) -> io::Result<CommandOutput>;
 }
 
+/// Keep English progress messages without forcing ASCII filenames. With the
+/// plain C locale MKVToolNix can truncate an argument at the first non-ASCII
+/// character, even when Rust passed the full UTF-8 filename to the process.
+#[cfg(not(windows))]
+pub(super) fn configure_mkvtoolnix_locale(command: &mut Command) {
+    command
+        .env("LC_ALL", "C.UTF-8")
+        .env("LANG", "C.UTF-8")
+        .env("LANGUAGE", "C");
+}
+
 /// Real process runner with bounded output and a hard timeout.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemCommandRunner;
@@ -284,6 +300,8 @@ pub struct SystemCommandRunner;
 impl CommandRunner for SystemCommandRunner {
     fn run(&self, program: &Path, args: &[&str], timeout: Duration) -> io::Result<CommandOutput> {
         let mut command = Command::new(program);
+        #[cfg(not(windows))]
+        configure_mkvtoolnix_locale(&mut command);
         command
             .args(args)
             .stdin(Stdio::null())

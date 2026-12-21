@@ -32,6 +32,9 @@ test("左下角抓取速度跨页常驻，双驱独立测速、跳转和停止",
 test("两集动画 BD 从选片、保存到分集 NFO 和 MKVToolNix 安装、目录复用", options, (t) =>
   runFixture(t, "episode-matching", "window.isTauri = true; window.__TAURI_INTERNALS__ = {};"));
 
+test("退盘后恢复分集、校对并拆分已有 MKV，WebUI 保持只读权限", options, (t) =>
+  runFixture(t, "capture-history", "window.isTauri = true; window.__TAURI_INTERNALS__ = {};"));
+
 async function runFixture(t, name, init) {
   const temp = await mkdtemp(join(tmpdir(), "blushift-optical-"));
   t.after(() => rm(temp, { recursive: true, force: true, maxRetries: 4 }));

@@ -1,8 +1,9 @@
-//! 章节名 OCR 后端（电影/演唱会单主轨）：**MPLS 时间戳 + 菜单 OCR + 写入 MKV**。
+//! 章节名 OCR 后端（电影/演唱会单主轨）：**MPLS / MKV 时间戳 + 菜单 OCR + 写入 MKV**。
 //!
 //! | 命令 | 说明 |
 //! |---|---|
 //! | `chapter_scan(source, mplsId?)` | 解析 `BDMV/PLAYLIST/<id>.mpls` 的 PlayListMark，返回章节时间（ns，相对播放列表起点）、PlayItem 数/是否多段、警告；`source` 支持盘符/BDMV 目录/PLAYLIST 目录/**蓝光 ISO**（UDF 只读挂载，兼容 `iso:`/`file:` 前缀），`mplsId` 可直接用抓取页标题表的 `sourceMpls`（数字 `800` 或字符串 `"00800"`/`"00800.mpls"` 均可）；未给 mplsId 时按总时长自动选最长播放列表（单主轨初选） |
+//! | `chapter_scan(mkvPath, null)` | 只读本地普通 MKV 的 Chapters / Info，返回内嵌名称与纳秒时间 |
 //! | `chapter_ocr(imagePath, count, language?, engine?)` | 菜单 OCR：`engine` = `auto`（默认；优先已就绪的 Paddle，仅在 Windows 可回退内置 OCR）/`windows`（Windows 内置 OCR，嵌入 `tools/ocr/win-ocr.ps1`）/`paddle`（可选增强 PP-OCRv6 small ONNX），返回坐标和 `count` 个章节名候选（不足补 `Chapter N`） |
 //! | `chapter_ai_models(provider)` / `chapter_ai_ocr(provider, model, preview, count)` | 桌面端或 CLI 显式查询模型或识别单页菜单，返回页类型与编号、标题，不接收时间和源路径 |
 //! | `chapter_ocr_engine_status()` | 可选增强引擎状态：Paddle 模型是否可用、模型/安装目录、缺失/损坏文件、版本、预计下载大小（**只读本地，不联网**） |
@@ -10,32 +11,33 @@
 //! | `chapter_ocr_cancel_install()` | 取消正在进行的模型安装（协作式；已下载临时文件清理，旧模型不变） |
 //! | `chapter_capture_menu()` | 截取 **PlayerState 当前 mpv 画面**到应用缓存，返回 PNG 路径；播放器未运行返回明确错误 |
 //! | `chapter_apply(mkvPath, chapters)` | 校验输入 → 生成 Matroska chapters XML → `mkvpropedit <mkv> --chapters <xml>` 写入章节名/时间 |
-//! | `chapter_mkv_split(request)` | 按 MPLS 时间轴**无损分割** MKV：`mkvmerge --split parts:`；先校验后执行，隔离 staging，进度走 `mkvsplit://progress` |
+//! | `chapter_mkv_split(request)` | 按章节时间轴**无损分割** MKV：`mkvmerge --split parts:`；先校验后执行，隔离 staging，进度走 `mkvsplit://progress` |
 //! | `chapter_mkv_split_cancel()` | 取消正在进行的 MKV 分割（协作式取消；kill + 清理 staging，返回 `false` = 当前没有任务） |
 //!
 //! # 数据流（章节名与时间严格分离）
 //!
 //! ```text
-//! MPLS PlayListMark (45kHz) ── chapter_scan ──> chapters[].startNs（唯一时间来源）
+//! MPLS PlayListMark (45kHz) 或 MKV ChapterTimeStart (ns) ── chapter_scan ──> chapters[].startNs
 //! mpv 当前菜单画面 ── chapter_capture_menu ──> PNG
 //! PNG ── chapter_ocr 或 chapter_ai_ocr ──> 候选名称（可人工纠错）
 //! chapters[].startNs + candidates[].name ── chapter_apply ──> MKV chapters
 //! ```
 //!
 //! **绝不使用菜单/用户输入的时间**：OCR 结果只取名称；菜单画面里若印有时间文案也不会被解析为
-//! 章节时间。`chapter_scan` 的 DTO 明确带 `timestampSource: "mpls"`。
+//! 章节时间。`chapter_scan` 的 `timestampSource` 标明来源为 `mpls` 或 `mkv`。
 //!
 //! # 安全边界
 //!
 //! - 不访问 CD/DVD 光驱设备、不弹盘；ISO 通过 `atlas-udf` **只读挂载 UDF**（不映射盘符、
 //!   不调用系统挂载），读镜像内 `BDMV/PLAYLIST/*.mpls`；UDF 挂载失败/镜像内缺 PLAYLIST
 //!   返回 `[MPLS_ISO_READ_FAILED]`/`[MPLS_PLAYLIST_NOT_FOUND]`，不猜测也不回退到菜单时间；
-//! - 只读 `.mpls`/图片，桌面端可显式保存 MKVToolNix 目录，章节操作只写应用缓存和用户指定的 `.mkv`；
+//! - 扫描只读 `.mpls` / MKV 元数据，桌面端可显式保存 MKVToolNix 目录，章节操作只写应用缓存和用户指定的 `.mkv`；
 //! - 路径必须绝对；长度/章节数/名称长度/时间递增全部严格校验；不执行用户提供的命令参数；
 //! - OCR/mkvpropedit 都是外部进程：固定参数、有界超时、无 shell；缺失工具返回可安装提示；
 //! - 查询 MKVToolNix 状态和选择目录时不执行工具、不联网。
 
 pub mod apply;
+mod mkv_chapters;
 pub mod mpls;
 pub mod ocr;
 pub mod paddle_ocr;
@@ -157,70 +159,9 @@ pub(crate) fn cache_dir_for_env(env: &ProbeEnv) -> Option<PathBuf> {
 
 // ─── DTO ─────────────────────────────────────────────────────────────────────
 
-/// `chapter_scan` 返回的章节时间（时间唯一来源：MPLS PlayListMark）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChapterMarkDto {
-    pub index: usize,
-    pub start_ns: u64,
-    pub duration_ns: u64,
-}
-
-/// PlayItem 诊断信息（单主轨/多段校验）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PlayItemDto {
-    pub index: usize,
-    pub clip_id: String,
-    pub start_ns: u64,
-    pub in_ns: u64,
-    pub out_ns: u64,
-    pub duration_ns: u64,
-    pub connection_condition: u8,
-    pub is_multi_angle: bool,
-}
-
-/// 自动选择播放列表时的候选摘要。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PlaylistCandidateDto {
-    pub playlist_id: String,
-    pub file_name: String,
-    pub total_duration_ns: u64,
-    pub playitem_count: usize,
-    pub chapter_count: usize,
-}
-
-/// `chapter_scan` 返回。
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChapterScanDto {
-    /// 用户传入的源（原样回显，便于 UI 对照）。
-    pub source: String,
-    /// 实际播放列表位置：磁盘为绝对路径；ISO 为 `iso:<镜像路径>::BDMV/PLAYLIST/<id>.mpls`。
-    pub playlist_path: String,
-    /// 是否来自 ISO 内 UDF（false = 目录/盘符/直接 .mpls 文件）。
-    pub iso: bool,
-    pub playlist_id: Option<String>,
-    pub playlist_version: String,
-    pub auto_selected: bool,
-    pub playlists_scanned: usize,
-    pub playitem_count: usize,
-    pub multi_segment: bool,
-    pub seamless_connection: bool,
-    pub total_duration_ns: u64,
-    pub playitems: Vec<PlayItemDto>,
-    pub chapters: Vec<ChapterMarkDto>,
-    /// 全部 mark 数（含 link point/被过滤项）。
-    pub marks_total: usize,
-    /// 被过滤/越界的 mark 数。
-    pub marks_ignored: usize,
-    /// 自动选择时的候选（按总时长降序；显式指定时为空）。
-    pub candidates: Vec<PlaylistCandidateDto>,
-    pub warnings: Vec<String>,
-    /// 时间来源标记：恒为 `"mpls"`（UI 可据此说明「时间来自播放列表，不来自菜单」）。
-    pub timestamp_source: &'static str,
-}
+pub use blushift_core::chapter::{
+    ChapterMarkDto, ChapterScanDto, PlayItemDto, PlaylistCandidateDto,
+};
 
 /// `chapter_capture_menu` 返回（当前 mpv 画面截图）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -388,6 +329,18 @@ pub struct ChapterToolStatusDto {
 // ─── 命令实现（可在单测直接调用的纯函数）────────────────────────────────────
 
 fn scan_dto(source: &str, mpls_id: Option<&str>) -> Result<ChapterScanDto, String> {
+    if std::path::Path::new(source.trim())
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("mkv"))
+    {
+        if mpls_id.is_some() {
+            return Err(coded(
+                codes::MPLS_PLAYLIST_ID_INVALID,
+                "读取 MKV 内嵌章节时不能指定播放列表 ID，请清空 mplsId",
+            ));
+        }
+        return mkv_chapters::scan(source);
+    }
     let result = mpls::scan_playlist(source, mpls_id)?;
     let playlist = result.playlist;
     let ignored = playlist
@@ -433,6 +386,7 @@ fn scan_dto(source: &str, mpls_id: Option<&str>) -> Result<ChapterScanDto, Strin
                 duration_ns: chapter.duration_ns,
             })
             .collect(),
+        embedded_names: Vec::new(),
         marks_total: playlist.marks.len(),
         marks_ignored: ignored,
         candidates: result
@@ -672,8 +626,10 @@ fn apply_dto(mkv_path: &str, chapters: &[ChapterInputDto]) -> Result<ChapterAppl
         })
         .collect();
     let env = apply::MkvpropeditEnv::from_process();
-    let runner = SystemCommandRunner;
-    let outcome = apply::apply_chapters(mkv_path, &entries, &env, &runner)?;
+    let runner = blushift_core::chapter::SystemCommandRunner;
+    let outcome = crate::capture_history::track_chapter_edit(mkv_path, || {
+        apply::apply_chapters(mkv_path, &entries, &env, &runner)
+    })?;
     Ok(ChapterApplyDto {
         mkv_path: outcome.mkv_path.display().to_string(),
         tool_path: outcome.tool_path.display().to_string(),
@@ -684,7 +640,7 @@ fn apply_dto(mkv_path: &str, chapters: &[ChapterInputDto]) -> Result<ChapterAppl
         last_start_ns: outcome.last_start_ns,
         stdout_excerpt: outcome.tool_stdout_excerpt,
         message: format!(
-            "已写入 {} 个章节到 {}（时间来自 MPLS；工具：{}）",
+            "已写入 {} 个章节到 {}（工具：{}）",
             outcome.chapters_written,
             outcome.mkv_path.display(),
             outcome.tool_source.label()
@@ -886,7 +842,8 @@ fn normalize_mpls_param(value: Option<serde_json::Value>) -> Result<Option<Strin
     }
 }
 
-/// 扫描 `.mpls` 章节时间（时间唯一来源）；`mpls_id` 为空时自动选最长播放列表。
+/// 扫描 MPLS 或本地 MKV 章节。未指定 `mpls_id` 时，蓝光源自动选最长播放列表，
+/// `.mkv` 文件直接读取内嵌章节。
 ///
 /// `mpls_id` 接受整数（抓取页 `sourceMpls: number`）或字符串（`"00800"`/`"00800.mpls"`），
 /// 方便抓取结果卡直接接入。
@@ -1146,7 +1103,8 @@ pub fn begin_shutdown_mkv_split() -> bool {
 /// - 单任务互斥（重复调用返回 `[MKV_SPLIT_RUNNING]`）；取消走
 ///   [`chapter_mkv_split_cancel`]（kill mkvmerge + 清理 staging）；
 /// - 进度事件 `mkvsplit://progress`（payload = [`split::MkvSplitProgressDto`]）；
-/// - 退出码 0/1 都算成功（1 = 有警告，见 `warnings`），其它返回 `[MKVMERGE_FAILED]`。
+/// - 退出码 0/1 都算成功（1 = 有警告，见 `warnings`）。工具明确拒绝拆分轨道时
+///   返回 `[MKV_SPLIT_UNSUPPORTED_TRACK]`，其余失败返回 `[MKVMERGE_FAILED]`。
 pub fn chapter_mkv_split(
     runtime: &Arc<EngineRuntime>,
     request: split::MkvSplitRequestDto,
@@ -1182,6 +1140,12 @@ pub fn chapter_mkv_split(
     }
     // 成功产物目录加入 WebUI 外部播放器允许根（拆集结果可立即在播放器打开）。
     if let Ok(dto) = &result {
+        crate::capture_history::finish_split(
+            &dto.job_id,
+            &dto.source_mkv,
+            &dto.output_dir,
+            &dto.outputs,
+        );
         crate::webui::register_media_root(&dto.output_dir);
         for output in &dto.outputs {
             if let Some(parent) = std::path::Path::new(&output.path).parent() {
@@ -1921,6 +1885,13 @@ mod tests {
         let source = root.path().join("disc");
         let dto = scan_dto(source.to_str().unwrap(), Some("800")).expect("scan dto");
         assert_eq!(dto.timestamp_source, "mpls");
+        assert!(dto.embedded_names.is_empty());
+        assert!(
+            serde_json::to_value(&dto)
+                .unwrap()
+                .get("embeddedNames")
+                .is_none()
+        );
         assert_eq!(dto.playlist_id.as_deref(), Some("00800"));
         assert_eq!(dto.playitem_count, 1);
         assert!(!dto.multi_segment);

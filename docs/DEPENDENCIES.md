@@ -29,6 +29,8 @@ Blushift does not distribute MakeMKV, its registration data, libmmbd or KEYDB. W
 
 ## Network services and privacy
 
+- Disc identification uses [TheDiscDB metadata](DISC-GUIDE.md) compiled into the engine. The matcher makes no request to TheDiscDB. Reading local MKV chapter times and names needs no external program. Writing chapters and splitting still require MKVToolNix.
+
 - TMDB, Bangumi and music metadata services receive search queries or disc identifiers when you use their lookup features. Check each provider's terms before redistributing metadata or artwork.
 - AccurateRip can provide drive offsets and verification results. CTDB verification and repair use network services. Review the options before starting a rip and retain original output when attempting repairs.
 - PS3 disc matching uses the [bundled snapshot](../crates/blushift-engine/data/PS3-DISC-KEYS.md) offline. An optional per-run Redump download uses plain HTTP only after an offline miss. The disc ID stays on the host.
@@ -47,6 +49,7 @@ Blushift uses [GPL-3.0-or-later](../LICENSE). [NOTICE](../NOTICE) records third-
 | FLAC | The FLAC and metaflac tools use GPL-2.0-or-later. The separate libFLAC library uses BSD-3-Clause. |
 | MKVToolNix | GPL-2.0-only. Include notices for any additional libraries if redistributing a package. |
 | redumper | GPL-3.0. The pinned source and license are linked in the lock file. |
+| Disc catalog | [TheDiscDb/data](https://github.com/TheDiscDb/data) under the [MIT license](../crates/blushift-engine/data/disc-catalog/LICENSE). The [manifest](../crates/blushift-engine/data/disc-catalog/manifest.json) pins the source and digests. Redistribution includes the license in [NOTICE](../NOTICE). |
 | Reference data | [EAC calibration data](../crates/blushift-engine/data/EAC-REFERENCE-DISCS.README.md) is included with permission. AccurateRip offsets and the Redump snapshot have their own terms. See [NOTICE](../NOTICE). |
 
 For binary distributions, follow the [packaging guide](PACKAGING.md). Include the corresponding sources for every covered component, its build scripts and required license texts. A link to an upstream homepage does not supply those materials.

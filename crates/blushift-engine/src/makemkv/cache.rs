@@ -11,7 +11,7 @@
 //! - 盘片变化（插/弹盘）由 `disc://event` 触发前端重新探测（`forceRefresh=true`），
 //!   命令层不做主动失效探测（不打开设备）。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use crate::makemkv::titles::{DiscTitlesDto, TITLES_CACHE_TTL};
@@ -29,19 +29,70 @@ struct CacheEntry {
     fetched_at: Instant,
 }
 
+/// Minimal output bindings for an operator who spends longer than the probe
+/// cache TTL editing a selection. No raw robot output, logs or stream details.
+#[derive(Debug, Clone)]
+pub(crate) struct CaptureTitle {
+    pub id: u32,
+    pub output_name: Option<String>,
+    pub source_mpls: Option<u32>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct CaptureTable {
+    pub name: Option<String>,
+    pub guide: crate::disc_guide::DiscGuide,
+    pub titles: Vec<CaptureTitle>,
+}
+
+#[derive(Debug, Clone)]
+struct Binding {
+    key: String,
+    source: String,
+    drive: Option<String>,
+    fetched_at: Instant,
+    table: CaptureTable,
+}
+
 /// 标题列表缓存（进程级；`BdRipState` 内持有）。
 #[derive(Debug, Clone)]
 pub struct TitlesCache {
     ttl: Duration,
     entries: BTreeMap<String, CacheEntry>,
+    bindings: VecDeque<Binding>,
 }
 
 impl TitlesCache {
+    /// Bind a capture to the most recent probe of the same source, before the
+    /// worker starts reading. A later disc change cannot lend it another layout.
+    pub(crate) fn snapshot_for(
+        &self,
+        source: &str,
+        drive: Option<&str>,
+        expected: Option<&str>,
+    ) -> Option<CaptureTable> {
+        let latest = self
+            .bindings
+            .iter()
+            .rev()
+            .find(|b| b.drive.as_deref() == drive && (drive.is_some() || b.source == source))?;
+        if latest.source != source {
+            return None;
+        }
+        match expected {
+            Some(key) if !key.is_empty() && latest.table.guide.layout_key == key => {}
+            None if latest.fetched_at.elapsed() < self.ttl => {}
+            _ => return None,
+        }
+        Some(latest.table.clone())
+    }
+
     /// 指定 TTL 构造空缓存。
     pub fn new(ttl: Duration) -> Self {
         Self {
             ttl,
             entries: BTreeMap::new(),
+            bindings: VecDeque::new(),
         }
     }
 
@@ -81,6 +132,32 @@ impl TitlesCache {
     /// 写入/覆盖条目（R63 Minor 12：顺带清理过期项；超过容量上限时淘汰最旧条目）。
     pub fn insert(&mut self, key: String, dto: DiscTitlesDto, now: Instant) {
         self.prune(now);
+        self.bindings.retain(|b| {
+            b.key != key
+                && (b.drive != dto.drive || (dto.drive.is_none() && b.source != dto.source))
+        });
+        if self.bindings.len() >= MAX_TITLES_CACHE_ENTRIES {
+            self.bindings.pop_front();
+        }
+        self.bindings.push_back(Binding {
+            key: key.clone(),
+            source: dto.source.clone(),
+            drive: dto.drive.clone(),
+            fetched_at: now,
+            table: CaptureTable {
+                name: dto.disc.name.clone(),
+                guide: dto.guide.clone(),
+                titles: dto
+                    .titles
+                    .iter()
+                    .map(|t| CaptureTitle {
+                        id: t.id,
+                        output_name: t.output_name.clone(),
+                        source_mpls: t.source_mpls,
+                    })
+                    .collect(),
+            },
+        });
         let is_new = !self.entries.contains_key(&key);
         if is_new && self.entries.len() >= MAX_TITLES_CACHE_ENTRIES {
             // 淘汰 fetched_at 最早的条目（TTL 很短，最旧即最不可能再命中）。
@@ -105,16 +182,19 @@ impl TitlesCache {
     /// 使单条失效。
     pub fn invalidate(&mut self, key: &str) {
         self.entries.remove(key);
+        self.bindings.retain(|binding| binding.key != key);
     }
 
     /// 按谓词批量失效（R63 Major 7：`disc://event` 插/弹盘时按盘符清缓存键）。
     pub fn invalidate_where(&mut self, mut predicate: impl FnMut(&str) -> bool) {
         self.entries.retain(|key, _| !predicate(key));
+        self.bindings.retain(|binding| !predicate(&binding.key));
     }
 
     /// 清空（退出/换盘时可选）。
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.bindings.clear();
     }
 
     /// 清理所有过期条目。
@@ -171,6 +251,46 @@ mod tests {
         assert_eq!(dto.disc.media_kind, MediaKind::Unknown);
         assert!(dto.titles.is_empty());
         dto
+    }
+
+    #[test]
+    fn receipt_binding_outlives_probe_cache_only_for_the_explicit_layout() {
+        let mut cache = TitlesCache::new(Duration::ZERO);
+        let dto = sample_dto("disc:0");
+        let expected = dto.guide.layout_key.clone();
+        cache.insert("letter:f|0|0".into(), dto, Instant::now());
+        cache.prune(Instant::now());
+        assert!(cache.is_empty());
+        assert!(cache.snapshot_for("disc:0", Some("F"), None).is_none());
+        assert!(
+            cache
+                .snapshot_for("disc:0", Some("F"), Some(&expected))
+                .is_some()
+        );
+        assert!(
+            cache
+                .snapshot_for("disc:0", Some("G"), Some(&expected))
+                .is_none()
+        );
+        assert!(
+            cache
+                .snapshot_for("disc:1", Some("F"), Some(&expected))
+                .is_none()
+        );
+        let mut changed = sample_dto("disc:0");
+        changed.guide.layout_key = "v1:changed".into();
+        cache.insert("letter:f|8|128".into(), changed, Instant::now());
+        assert!(
+            cache
+                .snapshot_for("disc:0", Some("F"), Some(&expected))
+                .is_none()
+        );
+        cache.invalidate_where(|key| key.starts_with("letter:f|"));
+        assert!(
+            cache
+                .snapshot_for("disc:0", Some("F"), Some("v1:changed"))
+                .is_none()
+        );
     }
 
     #[test]

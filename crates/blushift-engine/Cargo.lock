@@ -291,7 +291,7 @@ dependencies = [
 
 [[package]]
 name = "blushift-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -301,7 +301,7 @@ dependencies = [
 
 [[package]]
 name = "blushift-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aes",
  "atlas-fs-core",
@@ -309,9 +309,11 @@ dependencies = [
  "backhand",
  "base64 0.22.1",
  "blushift-core",
+ "flate2",
  "image",
  "pure-onnx-ocr",
  "ring",
+ "roxmltree",
  "serde",
  "serde_json",
  "sevenz-rust2",
@@ -1935,6 +1937,15 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "roxmltree"
+version = "0.21.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]

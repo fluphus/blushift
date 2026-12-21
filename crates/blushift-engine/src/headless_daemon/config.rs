@@ -5,7 +5,7 @@
 //! - 主开关 `enabled`、输出根 `outputDir`、并发 `maxConcurrent`（1..=4，FIFO 排队）、
 //!   `startDelaySeconds`、`processExistingOnLaunch`；
 //! - 视频：`videoEnabled`（旧名 `autoStartOnInsert`）、`allowedDiscKinds`、`mode`
-//!   （`backup` / `mkv`）、`decrypt`（默认 `true`）、`mkvScope`（`all` / `main`）、
+//!   （`backup` / `mkv`）、`decrypt`（默认 `true`）、`mkvScope`（`all` / `main` / `smart`）、
 //!   `minLengthSeconds`、`cacheMb`；
 //! - 弹仓：`ejectOnComplete` / `ejectOnFailure`（取代旧三态 `failureEject`）；
 //! - Audio CD：`cdEnabled`（旧名 `autoRipCd`）、`cdAudioMode`、`cdWholeImage`、
@@ -101,33 +101,7 @@ impl HeadlessMode {
     }
 }
 
-/// MKV 抓取范围：`all`（过 `minLengthSeconds` 的全部标题）/ `main`（最长正片单标题）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MkvScope {
-    /// 全部标题（受 `minLengthSeconds` 过滤）。
-    All,
-    /// 仅最长正片标题。
-    Main,
-}
-
-impl MkvScope {
-    /// 稳定字符串（设置文件 / IPC DTO 共用）。
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::All => "all",
-            Self::Main => "main",
-        }
-    }
-
-    /// 解析设置/DTO 字符串（trim + 小写；只接受 `all` / `main`）。
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "all" => Some(Self::All),
-            "main" => Some(Self::Main),
-            _ => None,
-        }
-    }
-}
+pub use blushift_core::headless::config::MkvScope;
 
 /// CD 自动抓轨音质档位（`perfect` / `master`）。
 ///
@@ -264,6 +238,9 @@ pub struct HeadlessSettings {
     /// 应用启动时处理已放入的光驱（默认 `false`：首轮只做基线，不自动抓）。
     #[serde(default)]
     pub process_existing_on_launch: bool,
+    /// 匿名设备键或平台槽位 → 本光驱的策略。缺省沿用全局设置。
+    #[serde(default)]
+    pub drive_policies: BTreeMap<String, String>,
     /// 视频盘自动开始开关（默认 `true`；旧名 `autoStartOnInsert`）。
     #[serde(default = "default_true", alias = "autoStartOnInsert")]
     pub video_enabled: bool,
@@ -276,7 +253,7 @@ pub struct HeadlessSettings {
     /// MakeMKV `backup` 是否解密（默认 `true`；参数 `--decrypt` 位于动词之前）。
     #[serde(default = "default_true")]
     pub decrypt: bool,
-    /// MKV 抓取范围字符串（`all` / `main`；默认 `all`）。
+    /// MKV 抓取范围字符串（`all` / `main` / `smart`；默认 `all`）。
     #[serde(default = "default_mkv_scope")]
     pub mkv_scope: String,
     /// MKV 模式 `--minlength` 秒（默认 120；钳制 0..=86400）。
@@ -374,6 +351,7 @@ impl Default for HeadlessSettings {
             max_concurrent: DEFAULT_MAX_CONCURRENT,
             start_delay_seconds: DEFAULT_START_DELAY_SECONDS,
             process_existing_on_launch: false,
+            drive_policies: BTreeMap::new(),
             video_enabled: true,
             allowed_disc_kinds: default_allowed_disc_kinds(),
             mode: default_mode(),
@@ -455,7 +433,8 @@ pub struct LoadedSettings {
 /// 若统一入口（`serve` / `daemon` / 桌面 `--headless`）用 `--config` 或
 /// `BLUSHIFT_HEADLESS_CONFIG` 指定了显式路径，则返回该路径（见
 /// [`set_settings_path_override`]）。
-pub(crate) fn settings_path(env: &ProbeEnv) -> PathBuf {
+#[cfg(test)]
+fn settings_path(env: &ProbeEnv) -> PathBuf {
     let override_path = settings_path_override();
     resolve_settings_path(env, override_path.as_deref())
 }
@@ -598,6 +577,9 @@ fn parse_settings(bytes: &[u8], path: &Path) -> Result<ParsedSettings, ConfigErr
     }
 
     let mut settings = document.settings;
+    // 忽略一条损坏的 observe 规则可能误启自动抓取。保留原文件并安全禁用。
+    super::policy::normalize_policies(&mut settings.drive_policies)
+        .map_err(|message| ConfigError::invalid(path, message))?;
     let mut warnings = Vec::new();
     for (field, alternative) in [
         (
@@ -724,7 +706,7 @@ fn normalize(settings: &mut HeadlessSettings) -> Vec<String> {
         settings.mkv_scope = scope.as_str().to_string();
     } else {
         warnings.push(format!(
-            "[HEADLESS_SETTINGS_INVALID] mkvScope {:?} 非法（只接受 all / main），已回退 {DEFAULT_MKV_SCOPE}",
+            "[HEADLESS_SETTINGS_INVALID] mkvScope {:?} 非法（只接受 all / main / smart），已回退 {DEFAULT_MKV_SCOPE}",
             settings.mkv_scope
         ));
         settings.mkv_scope = DEFAULT_MKV_SCOPE.to_string();
@@ -845,6 +827,9 @@ fn reload_explicit_settings(path: &Path) -> LoadedSettings {
 }
 
 fn load_settings_locked(path: &Path, persist: bool) -> LoadedSettings {
+    // Initialization and migration use the same lock as edits. Status reads
+    // never open a lock file or create the data directory.
+    let writer = persist.then(|| writer_lock(path));
     let mut warnings: Vec<String> = Vec::new();
     let mut needs_repair = false;
     let mut missing = false;
@@ -885,7 +870,11 @@ fn load_settings_locked(path: &Path, persist: bool) -> LoadedSettings {
         }
     };
 
-    if persist && needs_repair {
+    if let Some(Err(error)) = &writer {
+        if missing || needs_repair {
+            warnings.push(error.clone());
+        }
+    } else if persist && needs_repair {
         // 只对成功解析后的字段规范化和旧字段迁移写回。
         if let Err(error) = save_settings_locked(path, &settings) {
             warnings.push(format!("设置文件修复失败：{error}"));
@@ -904,9 +893,22 @@ fn load_settings_locked(path: &Path, persist: bool) -> LoadedSettings {
     }
 }
 
-/// 原子写入设置（同目录临时文件 + rename；失败不留下半截 JSON）。
-fn save_settings_locked(path: &Path, settings: &HeadlessSettings) -> Result<(), String> {
-    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+pub(super) fn settings_revision(settings: &HeadlessSettings) -> String {
+    use sha2::{Digest, Sha256};
+    let bytes = serde_json::to_vec(settings).expect("headless settings are serializable");
+    crate::hash_manifest::hex_lower(&Sha256::digest(bytes))
+}
+
+const SETTINGS_CONFLICT: &str =
+    "[HEADLESS_SETTINGS_CONFLICT] 设置已在别处更改或正在保存，请重新载入。";
+
+/// Lock a stable sibling, since replacing the JSON changes its file identity.
+/// The OS releases the lock even if a writer exits before the rename.
+fn writer_lock(path: &Path) -> Result<std::fs::File, String> {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
         std::fs::create_dir_all(parent).map_err(|error| {
             format!(
                 "[HEADLESS_SETTINGS_UNAVAILABLE] 无法创建设置目录（{}）：{error}",
@@ -914,6 +916,32 @@ fn save_settings_locked(path: &Path, settings: &HeadlessSettings) -> Result<(), 
             )
         })?;
     }
+    let mut name = path
+        .file_name()
+        .ok_or("[HEADLESS_SETTINGS_UNAVAILABLE] 无效的设置文件名")?
+        .to_owned();
+    name.push(".lock");
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let lock = options
+        .open(path.with_file_name(name))
+        .map_err(|error| format!("[HEADLESS_SETTINGS_UNAVAILABLE] 无法打开设置写入锁：{error}"))?;
+    lock.try_lock().map_err(|error| match error {
+        std::fs::TryLockError::WouldBlock => SETTINGS_CONFLICT.to_owned(),
+        std::fs::TryLockError::Error(error) => {
+            format!("[HEADLESS_SETTINGS_UNAVAILABLE] 无法锁定设置：{error}")
+        }
+    })?;
+    Ok(lock)
+}
+
+/// 原子写入设置（同目录临时文件 + rename；失败不留下半截 JSON）。
+fn save_settings_locked(path: &Path, settings: &HeadlessSettings) -> Result<(), String> {
     let mut json = serde_json::to_string_pretty(settings)
         .map_err(|error| format!("[HEADLESS_SETTINGS_UNAVAILABLE] 设置序列化失败：{error}"))?;
     json.push('\n');
@@ -922,7 +950,18 @@ fn save_settings_locked(path: &Path, settings: &HeadlessSettings) -> Result<(), 
         crate::deps::manifest::unique_suffix()
     ));
     let write = (|| -> std::io::Result<()> {
-        std::fs::write(&tmp, json.as_bytes())?;
+        use std::io::Write;
+        let mut options = std::fs::OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut stream = options.open(&tmp)?;
+        stream.write_all(json.as_bytes())?;
+        stream.sync_all()?;
+        drop(stream);
         std::fs::rename(&tmp, path)
     })();
     match write {
@@ -947,11 +986,15 @@ fn save_settings_locked(path: &Path, settings: &HeadlessSettings) -> Result<(), 
 ///
 /// 空 `outputDir` 允许保存（用户可只保存 `closeToTray` / `startOnLogin`）；但
 /// `enabled=true` 时会在返回 `warning` 里提示触发任务会被拒绝。数值越界按字段钳制。
-pub(crate) fn save_settings(
+pub(super) fn save_settings_checked(
     env: &ProbeEnv,
     incoming: &HeadlessSettings,
-) -> Result<LoadedSettings, String> {
+    expected_revision: Option<&str>,
+    preserve_policies: bool,
+) -> Result<(HeadlessSettings, LoadedSettings), String> {
     let mut settings = incoming.clone();
+    super::policy::normalize_policies(&mut settings.drive_policies)
+        .map_err(|message| format!("[HEADLESS_INVALID] {message}"))?;
     settings.legacy_failure_eject = None;
     settings.mode = HeadlessMode::parse(&settings.mode)
         .ok_or_else(|| {
@@ -965,7 +1008,7 @@ pub(crate) fn save_settings(
     settings.mkv_scope = MkvScope::parse(&settings.mkv_scope)
         .ok_or_else(|| {
             format!(
-                "[HEADLESS_INVALID] mkvScope 只接受 all / main（收到 {:?}）",
+                "[HEADLESS_INVALID] mkvScope 只接受 all / main / smart（收到 {:?}）",
                 settings.mkv_scope
             )
         })?
@@ -1008,13 +1051,27 @@ pub(crate) fn save_settings(
         );
     }
     let _guard = settings_lock();
-    let path = settings_path(env);
+    let explicit = settings_path_override();
+    let path = resolve_settings_path(env, explicit.as_deref());
+    let _writer = writer_lock(&path)?;
+    let previous = if explicit.is_some() {
+        reload_explicit_settings(&path)
+    } else {
+        load_settings_locked(&path, false)
+    }
+    .settings;
+    if expected_revision.is_some_and(|revision| revision != settings_revision(&previous)) {
+        return Err(SETTINGS_CONFLICT.into());
+    }
+    if preserve_policies {
+        settings.drive_policies.clone_from(&previous.drive_policies);
+    }
     save_settings_locked(&path, &settings)?;
-    Ok(LoadedSettings {
+    Ok((previous, LoadedSettings {
         settings,
         path,
         warning: (!warnings.is_empty()).then(|| warnings.join("；")),
-    })
+    }))
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1025,6 +1082,37 @@ pub(crate) fn save_settings(
 mod tests {
     use super::*;
     use crate::headless_daemon::test_support::TempDir;
+
+    fn save_settings(
+        env: &ProbeEnv,
+        incoming: &HeadlessSettings,
+    ) -> Result<LoadedSettings, String> {
+        save_settings_checked(env, incoming, None, false).map(|(_, saved)| saved)
+    }
+
+    #[test]
+    fn stale_settings_and_competing_writers_cannot_erase_per_drive_rules() {
+        let (_root, env) = temp_env("headless-compare-and-write");
+        let initial = read_settings(&env);
+        let revision = settings_revision(&initial.settings);
+        let mut edited = initial.settings.clone();
+        edited
+            .drive_policies
+            .insert("slot:sr0".into(), "observe".into());
+        let (_, saved) = save_settings_checked(&env, &edited, Some(&revision), false).unwrap();
+        assert_ne!(revision, settings_revision(&saved.settings));
+        let conflict = save_settings_checked(&env, &initial.settings, Some(&revision), false);
+        assert!(conflict.is_err_and(|error| error.contains("HEADLESS_SETTINGS_CONFLICT")));
+        let writer = writer_lock(&saved.path).unwrap();
+        assert!(
+            save_settings(&env, &initial.settings)
+                .is_err_and(|error| error.contains("HEADLESS_SETTINGS_CONFLICT"))
+        );
+        assert_eq!(read_settings(&env).settings, edited);
+        drop(writer);
+        let (_, legacy) = save_settings_checked(&env, &initial.settings, None, true).unwrap();
+        assert_eq!(legacy.settings.drive_policies["slot:sr0"], "observe");
+    }
 
     fn temp_env(label: &str) -> (TempDir, ProbeEnv) {
         let root = TempDir::new(label);
@@ -1066,6 +1154,7 @@ mod tests {
         assert!(settings.video_enabled, "V2 默认 videoEnabled=true");
         assert_eq!(settings.mode, "backup");
         assert_eq!(settings.mkv_scope, "all");
+        assert!(settings.drive_policies.is_empty());
         assert!(settings.decrypt, "V2 默认 decrypt=true");
         assert_eq!(settings.output_dir, "");
         assert!(settings.eject_on_complete, "默认成功后弹仓");
@@ -1110,7 +1199,11 @@ mod tests {
         let (root, env) = temp_env("headless-settings-legacy");
         let path = expected_path(root.path());
         std::fs::create_dir_all(path.parent().expect("有父目录")).expect("创建目录失败");
-        let output_dir = if cfg!(windows) { r"D:\Rips" } else { "/mnt/rips" };
+        let output_dir = if cfg!(windows) {
+            r"D:\Rips"
+        } else {
+            "/mnt/rips"
+        };
         std::fs::write(
             &path,
             format!(
@@ -1143,7 +1236,10 @@ mod tests {
             "failureEject=always → ejectOnFailure=true"
         );
         assert!(settings.decrypt, "旧配置缺少 decrypt → 默认 true");
-        assert!(settings.cd_auto_metadata, "旧配置缺少 cdAutoMetadata → 默认 true");
+        assert!(
+            settings.cd_auto_metadata,
+            "旧配置缺少 cdAutoMetadata → 默认 true"
+        );
         assert_eq!(settings.max_concurrent, 1);
         assert_eq!(settings.min_length_seconds, 120);
         assert_eq!(settings.output_dir, output_dir);
@@ -1188,6 +1284,9 @@ mod tests {
         update.video_enabled = false;
         update.mode = "mkv".to_string();
         update.mkv_scope = "main".to_string();
+        update
+            .drive_policies
+            .insert("slot:F".into(), "review".into());
         update.decrypt = false;
         update.output_dir = env
             .blushift_root()
@@ -1219,6 +1318,61 @@ mod tests {
 
         let reloaded = load_settings(&env);
         assert_eq!(reloaded.settings, update);
+    }
+
+    #[test]
+    fn drive_policies_round_trip_and_legacy_settings_still_inherit() {
+        let (root, env) = temp_env("drive-policies");
+        let path = expected_path(root.path());
+        let legacy = parse_settings_strict(br#"{"mode":"mkv","mkvScope":"main"}"#, &path).unwrap();
+        assert!(legacy.settings.drive_policies.is_empty());
+        assert_eq!(legacy.settings.mkv_scope(), MkvScope::Main);
+        let key = format!("device:{}", "a123".repeat(16));
+        let mut settings = legacy.settings;
+        settings.mkv_scope = " SMART ".into();
+        settings.drive_policies = BTreeMap::from([
+            (key.clone(), "review".into()),
+            ("slot:F".into(), " Observe ".into()),
+            ("slot:sr0".into(), "smart".into()),
+            ("slot:sr35".into(), "backup".into()),
+            ("slot:G".into(), "inherit".into()),
+        ]);
+        let saved = save_settings(&env, &settings).unwrap().settings;
+        assert_eq!(saved.mkv_scope, "smart");
+        assert_eq!(saved.drive_policies.len(), 4);
+        assert_eq!(saved.drive_policies["slot:F"], "observe");
+        assert_eq!(saved.drive_policies[&key], "review");
+        assert_eq!(read_settings(&env).settings, saved);
+        assert_eq!(load_settings_strict(&path).unwrap().settings, saved);
+    }
+
+    #[test]
+    fn malformed_policies_never_enable_work_or_echo_private_input() {
+        let (root, env) = temp_env("private-drive-policy");
+        let path = expected_path(root.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for (key, value) in [
+            ("SN-PRIVATE-SERIAL", "observe"),
+            ("device:PRIVATE-SERIAL", "smart"),
+            ("slot:F", "PRIVATE-MODE"),
+        ] {
+            let settings = HeadlessSettings {
+                enabled: true,
+                drive_policies: BTreeMap::from([(key.into(), value.into())]),
+                ..Default::default()
+            };
+            let error = save_settings(&env, &settings).unwrap_err();
+            assert!(error.contains("HEADLESS_INVALID") && !error.contains("PRIVATE"));
+            let bytes = serde_json::to_vec(&settings).unwrap();
+            let error = parse_settings_strict(&bytes, &path).unwrap_err();
+            assert_eq!(error.code, "HEADLESS_CONFIG_INVALID");
+            assert!(!error.message.contains("PRIVATE"));
+            std::fs::write(&path, &bytes).unwrap();
+            let loaded = load_settings(&env);
+            assert!(!loaded.settings.enabled);
+            assert!(!loaded.warning.unwrap().contains("PRIVATE"));
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
     }
 
     #[test]
@@ -1313,7 +1467,10 @@ mod tests {
         assert!(settings.enabled, "合法字段应保留");
         assert_eq!(settings.mode, "backup", "非法 mode 回退默认");
         assert_eq!(settings.mkv_scope, "all", "非法 mkvScope 回退默认");
-        assert_eq!(settings.cd_audio_mode, "perfect", "非法 cdAudioMode 回退默认");
+        assert_eq!(
+            settings.cd_audio_mode, "perfect",
+            "非法 cdAudioMode 回退默认"
+        );
         assert_eq!(settings.max_concurrent, MAX_CONCURRENT);
         assert_eq!(settings.start_delay_seconds, MAX_START_DELAY_SECONDS);
         assert_eq!(settings.min_length_seconds, MAX_MIN_LENGTH_SECONDS);
@@ -1412,6 +1569,7 @@ mod tests {
         assert_eq!(HeadlessMode::parse("iso"), None);
         assert_eq!(MkvScope::parse(" ALL "), Some(MkvScope::All));
         assert_eq!(MkvScope::parse("Main"), Some(MkvScope::Main));
+        assert_eq!(MkvScope::parse(" Smart "), Some(MkvScope::Smart));
         assert_eq!(MkvScope::parse(""), None);
         assert_eq!(CdAudioMode::parse(" Perfect "), Some(CdAudioMode::Perfect));
         assert_eq!(CdAudioMode::parse("MASTER"), Some(CdAudioMode::Master));
@@ -1439,6 +1597,7 @@ mod tests {
             "maxConcurrent",
             "startDelaySeconds",
             "processExistingOnLaunch",
+            "drivePolicies",
             "videoEnabled",
             "allowedDiscKinds",
             "mode",
@@ -1469,7 +1628,10 @@ mod tests {
             "autoRipCd",
             "legacyFailureEject",
         ] {
-            assert!(value.get(removed).is_none(), "已移除字段仍被序列化：{removed}");
+            assert!(
+                value.get(removed).is_none(),
+                "已移除字段仍被序列化：{removed}"
+            );
         }
         assert_eq!(value["videoEnabled"], true);
         assert_eq!(value["decrypt"], true);
@@ -1545,7 +1707,11 @@ mod tests {
     fn load_settings_from_path_uses_the_same_v2_parser_and_legacy_migration() {
         let (root, env) = temp_env("headless-config-explicit-load");
         let path = root.path().join("explicit-headless.json");
-        let output_dir = if cfg!(windows) { r"D:\Rips" } else { "/mnt/rips" };
+        let output_dir = if cfg!(windows) {
+            r"D:\Rips"
+        } else {
+            "/mnt/rips"
+        };
         std::fs::write(
             &path,
             format!(
@@ -1672,6 +1838,9 @@ mod tests {
         assert!(!loaded.settings.enabled);
         let warning = loaded.warning.expect("版本警告");
         assert!(warning.contains("HEADLESS_CONFIG_INVALID"), "{warning}");
-        assert_eq!(std::fs::read(&path).expect("读取原配置").as_slice(), invalid);
+        assert_eq!(
+            std::fs::read(&path).expect("读取原配置").as_slice(),
+            invalid
+        );
     }
 }

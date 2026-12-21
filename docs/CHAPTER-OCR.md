@@ -1,16 +1,24 @@
-# 章节名 OCR（菜单 → MPLS 时间戳 → MKV）
+# 用菜单截图和盘表整理 MKV 章节
 
-> 菜单提供名称，所选播放列表（`.mpls`）提供时间。可在桌面抓取结果中校对，也可以让 Agent 按原图核对多页候选。切换阅读顺序只换名称候选，不换章节时间。
+> 时间来自 MKV 内嵌章节或所选播放列表（`.mpls`）。盘表、菜单和手工输入提供名称。切换阅读顺序、改字或拖动名称都不会改变章首时间。
 
 ## 1. 为演唱会、动画和电影整理章节
 
-在保存结果中找到目标 MKV，选「章节 / 曲目命名」或「无损拆分」。已有文件从「已有 MKV 后期工具」进入，两个工具共用一次文件选择。需要光盘、ISO 或备份目录提供对应的播放列表。抓取结果按标题和播放列表绑定，无法确定对应关系时需要手选。直读发现多个候选时，请先核对时长和章数。
+在保存结果中找到目标 MKV，选「章节 / 曲目命名」或「无损拆分」。退盘后可从「抓取记录」打开已保存的文件，也可以手动选择已有 MKV。两个工具共用一次文件选择。
+
+优先核对 MKV 自带的章点。只读扫描支持单版次、线性排列且有有效时长的章节。没有章节、版次不唯一、引用外部片段或结构无法确定时，可改用对应光盘、ISO、备份目录或独立的播放列表。若存在多个播放列表，请按时长和章数手动核对。
+
+准确匹配的 [TheDiscDB 离线盘表](DISC-GUIDE.md) 可以补齐空白章名。章数不一致时会提示，已有章名、OCR 结果、手改或主动清空的行会保留。退盘后要继续做 OCR，请先保留菜单截图。
 
 - **演唱会**可以先校对曲目，再选择写入原 MKV，或在「无损拆分 → 按章节 → 每章一个文件」中点「用校对名称」。无需先改原文件。导入按同一文件、播放列表和章首时间匹配，跳过排除行、默认名和已手动修改或清空的标题。更改校对稿后可以再次导入。
 - **两集连播的动画**可以只看时间轴，核对片头、片尾和下集开始处再分集。例如第 6 章开始第 2 集，只要在第 5 章后加一个切点。若两集已分别保存，可直接给两个文件匹配集号。逐章输出和按集输出可分别试排，导出前核对文件名及区间。
 - **电影或 OVA**可以保留完整文件，只命名章节。是否识别菜单、是否拆分由用户选择。
 
 无损拆分直接封装原音视频，视频切点会对齐关键帧。比如计划在 1:15 拆开，下一关键帧在 1:20，前一个文件可能长达 1:20。写入整部视频的章首仍为 1:15。导出列表同时列出计划区间和文件头记录的实际时长，读不到文件时长时标为预计。切点附近有重要对白或曲目时请回放核对。
+
+部分版本的 MKVToolNix 无法拆分某些轨道。例如 92 和 97 版会拒绝含 FLAC 音轨的 MKV。遇到这种情况，Blushift 会保留原文件和全部轨道，不会自动转码或丢弃音轨。仍可为整片命名章节，按章跳转。
+
+正片和特别篇同盘时，按季分别匹配。盘表没有标注集号的 OVA 需要手选集号。拆分成功会创建独立的抓取记录，重新打开后，桌面端和允许写入的 WebUI 都能给拆出的文件新增分集 NFO。已有 NFO 和原视频不会被这项操作覆盖。
 
 ### 1.1 校对与写入
 
@@ -19,7 +27,7 @@
 3. 点「识别章节名」。Windows 内置识别可在预览旁选择日语、英语、简体或繁体中文。增强 OCR 使用同一个多语种模型。Linux 默认构建支持增强 OCR，缺少模型时在 OCR 设置内按需下载，无需安装 Windows 语言包。
 4. 如果识别出明确的选集页标题或多个不同集号，编辑器会暂停填入。可以换到章节页重新截取，选择「只用时间点」或「保留当前草稿」，也可以「逐条选用」原文。此判断是提示，不能覆盖所有菜单版式。特别是第 5 话和第 6 话可能是两个文件，不能直接当成当前视频的第 5 章和第 6 章。
 5. 直接改文字，或先选中一章再点击 OCR 原文。拖动编号、点击编号输入目标位置后按 Enter，或用 Alt 加上下方向键移动名称。移动只影响生效行，跳过排除行，所有时间点保持原位。可恢复单行原候选，也可在表格内用 Ctrl+Z、Ctrl+Shift+Z 撤销或重做。重新识别保留已手改的名称，历史不会跨识别页或目标文件。
-6. 核对后点「写入 MKV」才会原地更新章节。切换来源、标题或目标文件会清空旧草稿，并忽略迟到的扫描或识别结果。同一工具组内，拆分期间仍可校对，但不能同时写入或换文件。已提交的写入不会因切换来源而撤销。
+6. 核对后点「写入 MKV」才会原地更新章节。切换来源、标题或目标文件会清空旧草稿，并忽略迟到的扫描或识别结果。同一工具组内，拆分期间仍可校对，但不能同时写入或换文件。已提交的写入不会因切换来源而撤销。Blushift 会更新写入前仍匹配的抓取记录。原先生成的 SHA256SUMS.txt 对应写入前的视频，修改章名后文件摘要会变化。
 
 ### 1.2 如何确定填入顺序
 
@@ -40,7 +48,14 @@
 
 ### 1.3 用命令行合并多页菜单
 
-准备与目标 MKV 对应的播放列表和原始截图。`chapter review` 会读取 MPLS，不必另传章数。按页重复 `--image`（最多 32 张），以下两条命令按菜单类型任选一条：
+准备原始截图。已有内嵌章节时，可以直接使用 MKV。以下命令仅扫描和生成核对稿。
+
+```sh
+blushift-cli chapter scan --source concert.mkv --json
+blushift-cli chapter review --source concert.mkv --image menu.png --engine manual --json
+```
+
+使用盘上的播放列表时，`chapter review` 同样会从来源读取章数。每页传一次 `--image`，最多 32 张。下面是两种菜单排列的示例。
 
 ```sh
 blushift-cli chapter review --source disc.iso --mpls 00001 --image p1.png --image p2.png --json
@@ -50,17 +65,17 @@ blushift-cli chapter review --source disc.iso --mpls 00001 --image p1.png --imag
 - **全片连续编号**：用第一条。第二页的 `07` 直接对应第 7 章。缺号不前移，重叠页不会互相覆盖。
 - **每页从 1 重新编号**：用第二条。`--page-start 7` 只作用于前一张 `--image`，该页 `01` 对应第 7 章、`03` 对应第 9 章。不要给已经从 `07` 开始的连续编号页再加一次偏移。
 - **无编号**：`--order` 选择本次各无编号页的阅读顺序。首图默认从第 1 章开始；后续无编号页须指定 `--page-start`，否则候选留在 `pages[].unassigned`。不根据上一页命中数推测下一页起点。页内漏读仍可能使该页后续名称错位，请核对原图。
-- **候选超出章数**：每页最多识别 500 个章位。映射后超出 MPLS 范围的候选保留在该页的 `unassigned`，不会挤占缺号或增加时间点。查看 `pages[].warnings` 核对该页，顶层 `warnings` 只列播放列表相关提示。
+- **候选超出章数**：每页最多识别 500 个章位。映射后超出时间轴范围的候选保留在该页的 `unassigned`，不会挤占缺号或增加时间点。查看 `pages[].warnings` 核对该页，顶层 `warnings` 列出时间轴相关提示。
 
-`--json` 返回一份报告，不输出图片字节，也不生成文件。`pages[].page` 是输入顺序（从 1 开始），`imagePath` 是运行主机上的绝对路径。`draft[]` 按 MPLS 时间排列：同章同名保留所有来源，状态为 `candidate`；同章异名为 `conflict`，缺名为 `missing`，后二者 `name` 为 `null`。候选的 `page` 和 `x/y/width/height` 指向对应原图及识别框。需要人工校对时可以按路径查看原图。远程运行时要先取得服务器上的对应文件。
+`--json` 返回一份报告，不输出图片字节，也不生成文件。`pages[].page` 是输入顺序（从 1 开始），`imagePath` 是运行主机上的绝对路径。`draft[]` 按所选时间轴排列。同章同名保留所有来源，状态为 `candidate`；同章异名为 `conflict`，缺名为 `missing`，后二者 `name` 为 `null`。候选的 `page` 和 `x/y/width/height` 指向对应原图及识别框。需要人工校对时可以按路径查看原图。远程运行时要先取得服务器上的对应文件。
 
-不需要 OCR 时，`--engine manual` 只核对图片、返回原图路径和时间，不接受 `--language` 或 `--order`。`auto` 遇到引擎不可用或执行失败时会在对应页告警，显式引擎则返回错误。只查单张图片、不需要时间时用 `chapter ocr --image p1.png --count 35 --order column-rtl --json`，`--count` 取自实际播放列表。
+不需要 OCR 时，`--engine manual` 只核对图片、返回原图路径和时间，不接受 `--language` 或 `--order`。`auto` 遇到引擎不可用或执行失败时会在对应页告警，显式引擎则返回错误。只查单张图片、不需要时间时用 `chapter ocr --image p1.png --count 35 --order column-rtl --json`，`--count` 取自实际时间轴。
 
 **整份报告不能直接写入。** 核对 `playlistId`、未定位项及各章名称后，保留原 `startNs`，另组 `{"chapters":[{"name":"序章","startNs":0},{"name":"再会","startNs":15000000000}]}`（仅作格式示例）。可经 `--chapters -` 从 stdin 传入，也可使用文件。先预演并核对目标，确认后才移除 `--dry-run`：
 
 ```sh
-blushift-cli chapter apply --mkv movie.mkv --chapters chapters.json --dry-run --json
-blushift-cli chapter apply --mkv movie.mkv --chapters chapters.json --json
+blushift-cli chapter apply --mkv /media/movie.mkv --chapters chapters.json --dry-run --json
+blushift-cli chapter apply --mkv /media/movie.mkv --chapters chapters.json --json
 ```
 
 ### 1.4 用视觉模型识别一页菜单
@@ -96,7 +111,7 @@ blushift-cli chapter apply --mkv movie.mkv --chapters chapters.json --json
 | `responses` | OpenAI Responses | 同上 |
 | `anthropic` | Anthropic Messages | `https://api.anthropic.com` 或 `https://api.deepseek.com/anthropic` |
 
-命令行可从已设置的环境变量读取密钥。下面两条命令只向指定服务查询或识别，不写文件。第二条命令中的 `--count` 应为播放列表总章数。
+命令行可从已设置的环境变量读取密钥。下面两条命令只向指定服务查询或识别，不写文件。第二条命令中的 `--count` 应为时间轴总章数。
 
 ```sh
 blushift-cli chapter ai-models --protocol chat --base-url https://api.deepseek.com --api-key-env DEEPSEEK_API_KEY --json
@@ -123,7 +138,7 @@ blushift-cli chapter ai-ocr --protocol chat --base-url https://api.deepseek.com 
 ## 2. 后端数据流
 
 ```
-BDMV/PLAYLIST/xxxxx.mpls ── chapter_scan ──> chapters[].startNs（唯一时间源）
+MKV 或 BDMV/PLAYLIST/xxxxx.mpls ── chapter_scan ──> chapters[].startNs
 mpv 当前菜单画面 ── chapter_capture_menu ──> PNG
 菜单截图 ── chapter_ocr ──> candidates[].name（本地名称建议）
 单页预览 ── chapter_ai_ocr ──> entries[].number / title（可选模型建议）
@@ -131,9 +146,9 @@ chapters[].startNs + 编辑后的 name ── chapter_apply ──> MKV Chapters
 ```
 
 - **MPLS**：PlayListMark = `1 reserved + 1 mark_type + 2 playitem_ref + 4 timestamp@45kHz + 2 entry_ES_PID + 4 duration`；只取 `mark_type == 1`；时间按 PlayItem 累计偏移 + (mark − IN) 归一化；越界 mark 丢弃并 warning。
-- **时间戳**：`ChapterScanDto.timestampSource` 恒为 `"mpls"`；没有菜单时间回退。
+- `ChapterScanDto.timestampSource` 为 `"mpls"` 或 `"mkv"`。后者的 `embeddedNames` 与章节一一对应，缺名为空字符串，`playlistId` 为空。菜单图片不会产生新时间点。
 - **显式触发**：优先按成功的抓取记录或唯一匹配的输出文件名绑定标题。独立扫描 ISO/目录时，省略 `--mpls` 可能自动选择时长最长的播放列表；多集盘请明确指定。
-- **OCR 名称对齐启发式**保留：仅用于预填，所有名称可编辑；时间仍只来自 MPLS。
+- OCR 只预填名称。所有候选均可手动编辑，时间来自当前扫描结果。
 - **ISO**：source 可为盘符（`G`/`G:`）、BDMV 目录、`PLAYLIST` 目录、`.mpls` 文件或蓝光 `.iso`；ISO 通过 `atlas-udf` 只读挂载 UDF，读取镜像内 `BDMV/PLAYLIST/<id>.mpls`，不映射盘符、不调用系统挂载。
 - **界面语言与识别语言相互独立**。切换界面语言保留已选引擎、识别语言、截图、人工修改和当前章节顺序。导出的标题不经界面词表翻译。
 - **引擎回退**。仅在自动模式下 Paddle 失败而 Windows OCR 成功时，`chapter_ocr` 返回可选的 `fallback` 对象。如 `{"from":"paddle","code":"OCR_PADDLE_MODELS_MISSING","warningIndex":0}`。`warningIndex` 是 `warnings` 的零基下标。旧响应无此字段时照常显示原始警告，不能根据警告的语言猜测引擎。

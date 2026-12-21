@@ -1,3 +1,4 @@
+import { notifyCaptureHistoryChanged } from "../hooks/useCaptureHistoryRevision";
 import { labels, tr } from "../i18n/text.ts";
 import { uiLanguage } from "../i18n/locale.ts";
 import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -8,13 +9,15 @@ import { listen } from "@tauri-apps/api/event";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import {
   CHAPTER_OCR_TARGET_NEEDS_CONFIRM_TEXT,
-  chapterNamesForSplit,
+  chapterGuideForTarget,
+  chapterScanSummary,
+  chapterSplitNameSources,
   isChapterScanFor,
   sameChapterTimeline,
   type ChapterOcrTitleBinding,
   chapterTitleMplsLabel,
   chapterTitleOptionLabel,
-  describeChapterOcrError,
+  describeChapterScanError,
   suggestChapterOcrTarget,
 } from "../lib/chapterOcr";
 import { formatBytes } from "../lib/format";
@@ -45,6 +48,7 @@ import {
   formatSplitDuration,
   formatSplitFileName,
   formatSplitTimestamp,
+  guideEpisodeRange,
   matchOnlineEpisodeTitles,
   mkvSplitErrorCode,
   parentDirOfPath,
@@ -52,6 +56,7 @@ import {
   resolveSplitOutputs,
   stemOfMkvPath,
   suggestAnimeChapterStride,
+  suggestGuideChapterCuts,
   validateSplitPlan,
 } from "../lib/mkvSplit";
 import type {
@@ -71,6 +76,7 @@ import type {
   MkvSplitResultDto,
 } from "../lib/types";
 import { ChapterDraft, useChapterFileActivity } from "./ChapterDraftScope";
+import { ChapterTimelineSource, useChapterTimelineSource } from "./ChapterTimelineSource";
 import { SegmentedControl } from "./SegmentedControl";
 import { EpisodeLookup } from "./EpisodeLookup";
 import { SplitEpisodeMetadata } from "./DiscMetadata";
@@ -98,7 +104,8 @@ export interface MkvSplitCardProps {
   /** 与章节命名使用相同的盘片、抓取结果绑定。独立工具省略 resultTitle。 */
   sourceScope?: string;
   resultTitle?: ChapterOcrTitleBinding | null;
-  /** `chapter_scan` 来源：盘符 / ISO / BDMV 目录。 */
+  guideMatch?: import("../lib/types").DiscGuideMatch | null;
+  /** `chapter_scan` 来源：盘符 / ISO / BDMV 目录 / 本机 MKV。 */
   source: string;
   sourceReason: string | null;
   titles: BdTitleDto[] | null;
@@ -143,39 +150,55 @@ interface SegmentPatch {
   fromChapter?: boolean;
 }
 
-function ChapterNamesButton({ scan, mkvPath, segments, patches, disabled, apply }: {
+function ChapterNamesButton({ scan, mkvPath, segments, patches, guideNames, disabled, apply }: {
   scan: ChapterScanDto;
   mkvPath: string;
+  guideNames: readonly string[];
   segments: SplitPlanSegment[];
   patches: Record<string, SegmentPatch>;
   disabled: boolean;
   apply: (changes: Record<string, SegmentPatch>) => void;
 }) {
   const draft = useContext(ChapterDraft);
-  const names = chapterNamesForSplit(draft, mkvPath, scan);
-  if (!names.size) return null;
+  const { names, reviewed, guide } = chapterSplitNameSources(draft, mkvPath, scan, guideNames);
+  if (!names.size && !guide.size) return null;
   const changes: Record<string, SegmentPatch> = {};
+  const guideChanges: Record<string, SegmentPatch> = {};
   let applied = 0;
-  for (const segment of segments) {
+  for (const [index, segment] of segments.entries()) {
     const patch = patches[segment.id];
-    const name = names.get(segment.startNs);
-    if (!name || !segment.included || segment.mergeWithPrev || segment.chapterCount !== 1 ||
-        segment.customFileName) continue;
+    if (!segment.included || segment.mergeWithPrev || segment.chapterCount !== 1 || segment.customFileName) continue;
+    const start = scan.chapters[index].startNs;
+    const guideName = guide.get(start);
+    if (guideName && patch?.episodeTitle === undefined && !segment.episodeTitle) {
+      guideChanges[segment.id] = { ...patch, episodeTitle: guideName, fromChapter: false };
+    }
+    const name = names.get(start);
+    if (!name) continue;
     if (segment.episodeTitle === name) {
       if (patch?.fromChapter) applied++;
       continue;
     }
-    if (!patch?.fromChapter && (patch?.episodeTitle !== undefined || segment.episodeTitle)) continue;
+    if ((!reviewed || !patch?.fromChapter) && (patch?.episodeTitle !== undefined || segment.episodeTitle)) continue;
     changes[segment.id] = { ...patch, episodeTitle: name, fromChapter: true };
   }
   const count = Object.keys(changes).length;
-  if (!count) return applied ? <span className="muted" role="status">{tr("已填入 {0} 个校对名称", applied)}</span> : null;
+  const guideCount = Object.keys(guideChanges).length;
   return (
-    <button type="button" className="btn small ghost" disabled={disabled}
-      data-chapter-action="use-reviewed-names"
-      onClick={() => apply(changes)}
-      title={tr("按原始时间点填入，保留手动标题和文件名。跳过排除行和默认名。")}>
-      {tr("用校对名称（{0}）", count)}</button>
+    <>
+      {count > 0 ? (
+        <button type="button" className="btn small ghost" disabled={disabled}
+          data-chapter-action="use-reviewed-names"
+          onClick={() => apply(changes)}
+          title={tr("按原始时间点填入，保留手动标题和文件名。跳过排除行和默认名。")}>
+          {reviewed ? tr("用校对名称（{0}）", count) : tr("用内嵌名称（{0}）", count)}</button>
+      ) : applied > 0 && <span className="muted" role="status">{tr("已填入 {0} 个校对名称", applied)}</span>}
+      {guideCount > 0 && (
+        <button type="button" className="btn small ghost" disabled={disabled}
+          data-chapter-action="fill-guide-titles" onClick={() => apply(guideChanges)}>
+          {tr("用盘表填空（{0}）", guideCount)}</button>
+      )}
+    </>
   );
 }
 
@@ -226,9 +249,9 @@ function directPlaylistOptionLabel(candidate: ChapterPlaylistCandidateDto): stri
 /* ─── 卡片 ─────────────────────────────────────────────────────────────── */
 
 /**
- * **按 MPLS 分割 MKV** 的独立工作台。
+ * **按 MPLS 或内嵌章节分割 MKV** 的独立工作台。
  *
- * 时间永远来自只读 `chapter_scan`（`.mpls` PlayListMark / PlayItem）：
+ * 时间永远来自只读 `chapter_scan`（MPLS PlayListMark / PlayItem 或 MKV 内嵌章节）：
  * - 多 m2ts Play-All 盘 → PlayItem 模式（短片段默认跳过，可勾选恢复/与上段合并）；
  * - 单 m2ts 多集动画盘 → 章节模式（推荐节奏 + 手动 ✂ 切点）；
  * - 导出走 `chapter_mkv_split`（mkvmerge 无损封装，保留全部音轨/字幕/章节）。
@@ -240,10 +263,11 @@ export function MkvSplitCard({
   mkvFileName,
   allowPickSourceMkv = false,
   onPickMkv,
-  sourceScope,
+  sourceScope: inputScope,
   resultTitle,
-  source,
-  sourceReason,
+  guideMatch,
+  source: inputSource,
+  sourceReason: inputSourceReason,
   titles,
   selected,
   busy,
@@ -252,7 +276,7 @@ export function MkvSplitCard({
   keywordPrefill = null,
   onClose,
 }: MkvSplitCardProps) {
-  const { can } = useHostCapabilities();
+  const { can, isWebUi } = useHostCapabilities();
   const canOpenOutputDir = can("open_output_dir");
   const idBase = useId();
   const targetTitleSelectId = `${idBase}-target-title`;
@@ -264,6 +288,8 @@ export function MkvSplitCard({
 
   const [localMkv, setLocalMkv] = useState(mkvPath);
   const sourceMkv = onPickMkv ? mkvPath : localMkv;
+  const timeline = useChapterTimelineSource(sourceMkv, inputSource, inputSourceReason, inputScope);
+  const { source, sourceReason, sourceScope, embedded } = timeline;
   // 显式选择同时记录标题和播放列表，避免同序号换盘错配。
   const [targetChoice, setTarget] = useState<(ChapterOcrTitleBinding & { scope: string }) | null>(null);
   const [scan, setScan] = useState<ChapterScanDto | null>(null);
@@ -282,6 +308,7 @@ export function MkvSplitCard({
   const namingPreset = chapterStart === null ? episodePreset : "number";
   const startEpisode = chapterStart ?? episodeStart;
   const [season, setSeason] = useState(1);
+  const beforeGuideNumbering = useRef<{ preset: MkvSplitNamingPreset; episode: number; season: number } | null>(null);
   const [numberedTitles, setNumberedTitles] = useState<{
     catalog: EpisodeCatalog;
     lang: OnlineEpisodeTitleLang;
@@ -351,27 +378,32 @@ export function MkvSplitCard({
 
   // 已抓取文件只认同一份标题记录，独立工具允许精确文件名匹配。其余建议等用户选择。
   const mplsTitles = useMemo(
-    () => (titles ?? []).filter((title) => title.sourceMpls !== null &&
+    () => embedded ? [] : (titles ?? []).filter((title) => title.sourceMpls !== null &&
       (resultTitle == null || title.id === resultTitle.titleId)),
-    [resultTitle, titles],
+    [embedded, resultTitle, titles],
   );
-  const directMode = resultTitle === undefined && mplsTitles.length === 0 &&
+  const directMode = !embedded && resultTitle === undefined && mplsTitles.length === 0 &&
     sourceReason === null && source.trim() !== "";
   const suggestion = useMemo(
     () => suggestChapterOcrTarget({ titles, selected, mkvPath: sourceMkv }),
     [selected, sourceMkv, titles],
   );
-  const automaticTitle = resultTitle === undefined
+  const automaticTitle = embedded ? null : resultTitle === undefined
     ? (suggestion.needsConfirm ? null : suggestion.title)
     : resultTitle === null ? null
     : mplsTitles.find((title) => title.sourceMpls === resultTitle.sourceMpls) ?? null;
-  const sourceKey = JSON.stringify([mkvPath, sourceMkv, source, sourceReason, sourceScope,
+  const sourceKey = JSON.stringify([mkvPath, sourceMkv, embedded, source, sourceReason, sourceScope,
     resultTitle === undefined, resultTitle?.titleId, resultTitle?.sourceMpls]);
   const target = targetChoice?.scope === sourceKey ? targetChoice : null;
   const effectiveTitle = target === null ? automaticTitle :
     mplsTitles.find((title) => title.id === target.titleId && title.sourceMpls === target.sourceMpls) ?? null;
   const needsTitleConfirm = !directMode && mplsTitles.length > 0 && effectiveTitle === null;
   const needsPlaylist = directMode && directCandidates.length > 1 && selectedDirectPlaylistId === null;
+  const guideTitleId = embedded ? resultTitle && resultTitle.titleId : effectiveTitle?.id ?? null;
+  const guide = chapterGuideForTarget(sourceMkv === mkvPath ? guideMatch : null, guideTitleId);
+  const guideRange = useMemo(() => guideEpisodeRange(guide), [guide]);
+  const guideCuts = useMemo(() => scan && suggestGuideChapterCuts(scan, guide), [guide, scan]);
+  const guideCountMismatch = !!guide?.chapterNames?.length && !!scan && guide.chapterNames.length !== scan.chapters.length;
   const scanKey = JSON.stringify([sourceKey, directMode, effectiveTitle?.id, effectiveTitle?.sourceMpls]);
   const lastSourceKey = useRef(sourceKey);
   const lastScanKey = useRef(scanKey);
@@ -436,8 +468,8 @@ export function MkvSplitCard({
   const trailingEndMarkIgnored =
     scan !== null && effectiveChapterCount < scan.chapters.length;
   const recommendation = useMemo(
-    () => (scan === null ? null : suggestAnimeChapterStride(scan)),
-    [uiLanguage(), scan],
+    () => (scan === null || guide ? null : suggestAnimeChapterStride(scan)),
+    [uiLanguage(), scan, guide],
   );
   const chapterCutSet = useMemo(() => new Set(chapterCuts), [chapterCuts]);
   const totalOutputDurationNs = useMemo(
@@ -489,6 +521,14 @@ export function MkvSplitCard({
     scanRequestRef.current += 1;
     setScan(null);
     setChapterStart(null);
+    // 盘表集号只属于当前文件的当前时间轴。换源时恢复套用前的命名设置。
+    const previous = beforeGuideNumbering.current;
+    if (previous) {
+      setNamingPreset(previous.preset);
+      setSeason(previous.season);
+      setEpisodeStart(previous.episode);
+      beforeGuideNumbering.current = null;
+    }
     setNumberedTitles(undefined);
     setOverwrite(false);
     setTitleBatchOpen(false);
@@ -531,8 +571,8 @@ export function MkvSplitCard({
 
   const runScan = useCallback(async (auto: boolean, playlistId = selectedDirectPlaylistId) => {
     if (busy || splitActive || sourceReason !== null || !source.trim()) return;
-    const mplsId = directMode ? playlistId : effectiveTitle?.sourceMpls;
-    if (!directMode && mplsId == null) return;
+    const mplsId = embedded ? null : directMode ? playlistId : effectiveTitle?.sourceMpls;
+    if (!embedded && !directMode && mplsId == null) return;
     const request = ++scanRequestRef.current;
     lastAutoScanKeyRef.current = scanKey;
     setScanBusy(true);
@@ -542,7 +582,12 @@ export function MkvSplitCard({
       const dto = await chapterScan(source.trim(), mplsId ?? null);
       if (!mountedRef.current || request !== scanRequestRef.current) return;
       if (!isChapterScanFor(dto, source, mplsId ?? null)) {
+        if (embedded) throw new Error(tr("内嵌章节与当前 MKV 不匹配，请重新读取。"));
         throw new Error(tr("[MPLS_PLAYLIST_ID_MISMATCH] 时间轴与当前来源或播放列表不一致。"));
+      }
+      if (embedded && dto.chapters.length === 0) {
+        setScan(null);
+        throw new Error(tr("此 MKV 没有内嵌章节。"));
       }
       if (directMode && dto.candidates.length) setDirectCandidates(dto.candidates);
       if (directMode && playlistId === null && dto.candidates.length > 1) {
@@ -558,16 +603,16 @@ export function MkvSplitCard({
       }
       setScan(dto);
       if (!auto) onNotify?.("success", tr("已读取时间轴"),
-        tr("{0} · {1} 个片段 · {2} 章", dto.playlistId ?? "MPLS", dto.playitems.length, dto.chapters.length));
+        embedded ? chapterScanSummary(dto) : tr("{0} · {1} 个片段 · {2} 章", dto.playlistId ?? "MPLS", dto.playitems.length, dto.chapters.length));
     } catch (error) {
       if (!mountedRef.current || request !== scanRequestRef.current) return;
       const raw = toErrorMessage(error);
       setScanError(raw);
-      if (!auto) onNotify?.("error", tr("读取时间轴失败"), describeChapterOcrError(raw) ?? raw);
+      if (!auto) onNotify?.("error", tr("读取时间轴失败"), describeChapterScanError(raw, embedded) ?? raw);
     } finally {
       if (mountedRef.current && request === scanRequestRef.current) setScanBusy(false);
     }
-  }, [busy, directMode, effectiveTitle, onNotify, resetPlanState, scan, scanKey,
+  }, [busy, directMode, effectiveTitle, embedded, onNotify, resetPlanState, scan, scanKey,
     selectedDirectPlaylistId, source, sourceReason, splitActive]);
 
   const handleTitleChange = (value: string) => {
@@ -586,10 +631,10 @@ export function MkvSplitCard({
   useEffect(() => {
     if (!IS_TAURI_RUNTIME || busy || splitActive || lastAutoScanKeyRef.current === scanKey) return;
     if (mkvPath !== sourceMkv && (!allowPickSourceMkv || !sourceMkv)) return;
-    if (!directMode && !effectiveTitle) return;
+    if (!embedded && !directMode && !effectiveTitle) return;
     // 新来源首次读取只发现候选，不能沿用上一张盘的手选编号。
     void runScan(true, null);
-  }, [allowPickSourceMkv, busy, directMode, effectiveTitle, mkvPath, runScan, scanKey, sourceMkv, splitActive]);
+  }, [allowPickSourceMkv, busy, directMode, effectiveTitle, embedded, mkvPath, runScan, scanKey, sourceMkv, splitActive]);
 
   /* ─── 进度事件（整个挂载期监听；用 ref 门控避免旧任务污染）─────────────── */
   useEffect(() => {
@@ -937,6 +982,7 @@ export function MkvSplitCard({
   /* ─── 导出 / 取消 / 打开目录 ──────────────────────────────────────────── */
   const handleSplit = useCallback(async (): Promise<void> => {
     if (!canSplit || splitActiveRef.current) return;
+    const generation = scanRequestRef.current;
     const request = buildMkvSplitRequest({
       sourceMkv,
       outputDir,
@@ -956,7 +1002,8 @@ export function MkvSplitCard({
 
     try {
       const result = await chapterMkvSplit(request);
-      if (!mountedRef.current) return;
+      notifyCaptureHistoryChanged();
+      if (!mountedRef.current || generation !== scanRequestRef.current) return;
       setSplitResult(result);
       if (result.warnings.length > 0) {
         onNotify?.(
@@ -972,7 +1019,7 @@ export function MkvSplitCard({
         );
       }
     } catch (error) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || generation !== scanRequestRef.current) return;
       const raw = toErrorMessage(error);
       if (mkvSplitErrorCode(raw) === "MKV_SPLIT_CANCELLED") {
         setCancelNotice(describeMkvSplitError(raw) ?? raw);
@@ -1045,6 +1092,7 @@ export function MkvSplitCard({
   const scanSummary =
     scan === null
       ? null
+      : embedded ? chapterScanSummary(scan)
       : tr("{0} · 总时长 {1} · {2} 个片段 · {3} 章", scan.playlistId !== null
             ? `${scan.playlistId}.mpls`
             : (scan.playlistPath.split(/[\\/]/u).pop() ?? "MPLS"), formatSplitClock(scan.totalDurationNs), scan.playitems.length, scan.chapters.length);
@@ -1055,6 +1103,9 @@ export function MkvSplitCard({
   const recommendedCutsApplied = recommendation !== null && equalCuts(
     chapterCuts, computeUniformChapterCuts(effectiveChapterCount, recommendation.chaptersPerEpisode),
   );
+  const guideNumbersApplied = guideRange && startEpisode === guideRange.episode &&
+    namingPreset === "stem_s01e" && season === guideRange.season;
+  const guideCutsApplied = mode === "chapters" && guideCuts && equalCuts(chapterCuts, guideCuts);
 
   const renderRawError = (
     title: string,
@@ -1128,7 +1179,8 @@ export function MkvSplitCard({
     <section
       ref={sectionRef}
       className="mkv-split"
-      aria-label={tr("按 MPLS 分割 MKV")}
+      data-timeline={embedded ? "mkv" : "mpls"}
+      aria-label={embedded ? tr("按内嵌章节分割 MKV") : tr("按 MPLS 分割 MKV")}
       aria-busy={splitActive}
     >
 
@@ -1154,7 +1206,9 @@ export function MkvSplitCard({
         </div>
 
         <div className="mkv-split-head-controls">
-          <label className="mkv-split-title-select" htmlFor={targetTitleSelectId}>
+          {(!scan || timeline.canChoose) &&
+            <ChapterTimelineSource timeline={timeline} disabled={actionDisabled || pickBusy || !!fileBusy} />}
+          {!embedded && <label className="mkv-split-title-select" htmlFor={targetTitleSelectId}>
             <span>{directMode ? tr("播放列表") : tr("目标标题")}</span>
             <select
               id={targetTitleSelectId}
@@ -1195,7 +1249,7 @@ export function MkvSplitCard({
                 </>
               )}
             </select>
-          </label>
+          </label>}
           <button
             type="button"
             className={`btn small mkv-split-scan ${scan ? "ghost" : "primary"}`}
@@ -1205,9 +1259,9 @@ export function MkvSplitCard({
               scanBusy ||
               sourceReason !== null ||
               source.trim() === "" ||
-              needsPlaylist || (!directMode && effectiveTitle === null)
+              needsPlaylist || (!embedded && !directMode && effectiveTitle === null)
             }
-            title={tr("读取 MPLS 时间线")}
+            title={embedded ? tr("读取 MKV 内嵌章节") : tr("读取 MPLS 时间线")}
           >
             {scanBusy ? tr("读取中…") : scan !== null ? tr("重新读取") : tr("读取时间轴")}
           </button>
@@ -1300,13 +1354,13 @@ export function MkvSplitCard({
         renderRawError(
           tr("读取时间轴失败"),
           scanError,
-          describeChapterOcrError(scanError) ?? tr("请确认来源仍可访问。"),
+          describeChapterScanError(scanError, embedded) ?? tr("请确认来源仍可访问。"),
         )}
 
       {scanBusy && (
         <div className="mkv-split-loading" role="status">
           <span className="mkv-split-spinner" aria-hidden="true" />
-          <span>{tr("正在读取 MPLS 时间线…")}</span>
+          <span>{embedded ? tr("正在读取时间轴…") : tr("正在读取 MPLS 时间线…")}</span>
         </div>
       )}
 
@@ -1331,7 +1385,7 @@ export function MkvSplitCard({
               : tr("读取后显示时间轴。")}
           </div>
         ) : (
-          <div className="mkv-split-timeline" role="list" aria-label={tr("MPLS 分割时间轴")}>
+          <div className="mkv-split-timeline" role="list" aria-label={embedded ? tr("MKV 内嵌章节") : tr("MPLS 分割时间轴")}>
             {segments.map((segment) => {
               const mapped = segmentOutputMap.get(segment.id);
               const label = !segment.included
@@ -1388,7 +1442,7 @@ export function MkvSplitCard({
       </div>
 
       {/* ─── 模式切换 ───────────────────────────────────────────────────── */}
-      <div className="mkv-split-mode-row">
+      {!embedded && <div className="mkv-split-mode-row">
         <SegmentedControl<MkvSplitMode> underline label={tr("MKV 切分模式")} value={mode}
           disabled={scan === null || actionDisabled} onChange={handleModeChange}
           options={[
@@ -1396,7 +1450,48 @@ export function MkvSplitCard({
             { value: "chapters", label: tr("按章节（{0} 章）", effectiveChapterCount) },
           ]} />
         {showMerge && <p className="mkv-split-mode-note">{tr("短片段可勾选恢复，也可并入上段。")}</p>}
-      </div>
+      </div>}
+
+      {scan && !scanError && guide && (guideRange || guideCountMismatch || (perChapter && guide.chapterNames.length > 0)) && (
+        <div className="mkv-split-head-meta mkv-split-guide" role="group" aria-label={tr("盘表")}>
+          <strong>{tr("盘表 · {0}", guide.name.trim() || tr("标题 #{0}", guide.titleId))}</strong>
+          {guideRange && <>
+            <span className="mono">
+              {"S" + String(guideRange.season).padStart(2, "0")}
+              {padEpisode(guideRange.episode)}–{padEpisode(guideRange.endEpisode)}
+            </span>
+            <button type="button" className="btn small ghost" data-chapter-action="guide-numbering"
+              disabled={actionDisabled || scanBusy || !!guideNumbersApplied}
+              onClick={() => {
+                beforeGuideNumbering.current ??= { preset: episodePreset, episode: episodeStart, season };
+                setChapterStart(null);
+                setEpisodeStart(guideRange.episode);
+                if (guideRange.season !== season) setNumberedTitles(undefined);
+                setSeason(guideRange.season);
+                setNamingPreset("stem_s01e");
+                setSplitResult(null);
+                setSplitError(null);
+              }}>{guideNumbersApplied ? tr("已采用集号") : tr("套用集号")}</button>
+            {guideCuts && (
+              <button type="button" className="btn small ghost" data-chapter-action="guide-cuts"
+                disabled={actionDisabled || scanBusy || !!guideCutsApplied}
+                title={guideCuts.map((index) => formatSplitTimestamp(effectiveChapters[index].startNs)).join(" · ")}
+                onClick={() => {
+                  handleModeChange("chapters");
+                  setChapterStart(null);
+                  applyCuts(guideCuts);
+                }}>
+                {guideCutsApplied ? tr("已采用切点") : tr("建议每 {0} 章一集", guideCuts[0])}
+              </button>
+            )}
+            {!guideCuts && !guideCountMismatch &&
+              <span className="mkv-split-warn">{tr("章点无法可靠对应分集，请手动设置切点。")}</span>}
+          </>}
+          {guideCountMismatch && <span className="mkv-split-warn">
+            {tr("盘表 {0} 章，时间轴 {1} 章，无法逐章对应。", guide.chapterNames.length, scan.chapters.length)}
+          </span>}
+        </div>
+      )}
 
       {mode === "chapters" && (
         <div className="mkv-split-chapter-controls">
@@ -1490,7 +1585,8 @@ export function MkvSplitCard({
                       <div className="mkv-split-chapter-unit" key={`${chapter.index}-${chapter.startNs}`}>
                         <span
                           className="mkv-split-chapter-chip"
-                          title={tr("第 {0} 章 · {1} 起", index + 1, formatSplitTimestamp(chapter.startNs))}
+                          title={[tr("第 {0} 章 · {1} 起", index + 1, formatSplitTimestamp(chapter.startNs)),
+                            embedded && scan.embeddedNames?.[index]?.trim()].filter(Boolean).join(" · ")}
                         >
                           <strong>#{index + 1}</strong>
                           <span className="mono">{formatSplitDuration(chapter.startNs)}</span>
@@ -1583,7 +1679,8 @@ export function MkvSplitCard({
           <div className="mkv-split-naming-tools-row">
             {perChapter && scan && (
               <ChapterNamesButton scan={scan} mkvPath={sourceMkv} segments={segments} patches={segmentOps}
-                disabled={actionDisabled} apply={(changes) => {
+                guideNames={guide?.chapterNames ?? []}
+                disabled={actionDisabled || scanBusy || !!scanError} apply={(changes) => {
                   setSegmentOps((previous) => ({ ...previous, ...changes }));
                   setSplitResult(null);
                   setSplitError(null);
@@ -2069,7 +2166,8 @@ export function MkvSplitCard({
           </ul>
 
           {splitResult.outputs.length > 0 && (
-            <SplitEpisodeMetadata key={splitResult.jobId} keyword={keywordPrefill?.trim() || sourceStem}
+            <SplitEpisodeMetadata key={splitResult.jobId} jobId={isWebUi ? splitResult.jobId : undefined}
+              keyword={keywordPrefill?.trim() || sourceStem}
               disabled={actionDisabled} files={splitEpisodeTargets(splitResult.outputs)}
               start={startEpisode} season={season} initial={matchedCatalog} />
           )}
@@ -2144,7 +2242,7 @@ export function MkvSplitCard({
                 className="btn primary mkv-split-export"
                 onClick={() => void handleSplit()}
                 disabled={!canSplit || busy}
-                title={splitBlockReason ?? tr("按 MPLS 无损导出")}
+                title={splitBlockReason ?? (embedded ? tr("按内嵌章节分割 MKV") : tr("按 MPLS 无损导出"))}
               >
                 {splitActive ? tr("正在无损分割…") : tr("无损分割导出")}
               </button>

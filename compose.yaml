@@ -1,0 +1,38 @@
+services:
+  blushift:
+    platform: linux/amd64
+    image: blushift:local
+    pull_policy: never
+    build: .
+    user: "10001:10001"
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 1m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    ports:
+      - "127.0.0.1:17890:17890"
+    volumes:
+      - config:/config
+      - output:/output
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,mode=1777,size=256m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # Probe the embedded page. /api/v1/health requires a private bearer token.
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--noproxy", "*", "--max-time", "3", "--output", "/dev/null", "http://127.0.0.1:17890/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  config:
+  output:

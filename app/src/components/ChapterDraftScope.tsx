@@ -1,5 +1,5 @@
 import { tr } from "../i18n/text.ts";
-import { createContext, useContext, useLayoutEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { ChapterNameDraft, ChapterOcrRow } from "../lib/chapterOcr";
 import type { ChapterScanDto } from "../lib/types";
 
@@ -25,9 +25,17 @@ const PublishDraft = createContext<((value: ChapterNameDraft | null) => void) | 
 export const ChapterDraft = createContext<ChapterNameDraft | null>(null);
 
 /** 同一结果行（或同一个已有 MKV 工具）内共享未写盘的校对稿。无全局缓存。 */
-export function ChapterDraftScope({ children }: { children: ReactNode }) {
+export function ChapterDraftScope({ children, onActivity }: {
+  children: ReactNode;
+  onActivity?: (active: boolean) => void;
+}) {
   const [draft, publish] = useState<ChapterNameDraft | null>(null);
   const [operation, report] = useState<FileOperation | null>(null);
+  const reportRef = useRef(onActivity);
+  reportRef.current = onActivity;
+  useLayoutEffect(() => {
+    reportRef.current?.(operation !== null);
+  }, [operation]);
   return (
     <ReportOperation.Provider value={report}>
       <ActiveOperation.Provider value={operation}>

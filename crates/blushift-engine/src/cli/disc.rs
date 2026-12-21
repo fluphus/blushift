@@ -39,7 +39,7 @@ impl Command {
             Self::Probe => "disc probe --drive DRIVE [--timeout-seconds N] [--json]",
             Self::Titles => "disc titles --drive DRIVE [--timeout-seconds N] [--json]",
             Self::Rip => {
-                "disc rip --drive DRIVE (--title ID ... | --title all | --all) --output DIR [--dry-run] [--timeout-seconds N] [--json]"
+                "disc rip --drive DRIVE (--title ID ... | --title smart | --title all | --all) --output DIR [--dry-run] [--timeout-seconds N] [--json]"
             }
             Self::Backup => {
                 "disc backup --drive DRIVE --output PATH [--all] [--dry-run] [--timeout-seconds N] [--json]"
@@ -121,6 +121,7 @@ struct Options<'a> {
     output: Option<&'a str>,
     title_ids: Vec<u32>,
     all: bool,
+    smart: bool,
     timeout_seconds: Option<u64>,
     dry_run: bool,
     json: bool,
@@ -130,6 +131,7 @@ struct Options<'a> {
 #[derive(Debug, PartialEq, Eq)]
 enum Selection {
     All,
+    Smart,
     Titles(Vec<u32>),
 }
 
@@ -164,9 +166,14 @@ impl<'a> Options<'a> {
                 }
                 "--title" if command == Command::Rip => match value()? {
                     "all" => set_all(&mut options.all)?,
+                    "smart" => {
+                        if std::mem::replace(&mut options.smart, true) {
+                            return Err("--title smart 只能指定一次".into());
+                        }
+                    }
                     raw_id => {
                         let id = parse_decimal(raw_id)
-                            .ok_or("--title 需要 0..=4294967295 的整数或 all")?;
+                            .ok_or("--title 需要 0..=4294967295 的整数、smart 或 all")?;
                         if options.title_ids.contains(&id) {
                             return Err("--title 的标题 ID 重复".to_string());
                         }
@@ -220,10 +227,11 @@ impl<'a> Options<'a> {
                 let selection = if command == Command::Backup {
                     Selection::All
                 } else {
-                    match (self.all, self.title_ids.is_empty()) {
-                        (true, true) => Selection::All,
-                        (false, false) => Selection::Titles(self.title_ids.clone()),
-                        _ => return Err("请在 --title ID 与 --all（或 --title all）中选择一种"),
+                    match (self.all, self.smart, self.title_ids.is_empty()) {
+                        (true, false, true) => Selection::All,
+                        (false, true, true) => Selection::Smart,
+                        (false, false, false) => Selection::Titles(self.title_ids.clone()),
+                        _ => return Err("请在 --title ID、--title smart 和 --all 中选择一种"),
                     }
                 };
                 (Some(output.to_string()), Some(selection))
@@ -306,6 +314,7 @@ fn dry_run(command: Command, request: &Request, json_mode: bool) -> CliOutcome {
     let drive = crate::commands::format_drive_id(request.drive);
     let (selection, title_ids) = match request.selection.as_ref() {
         Some(Selection::Titles(ids)) => ("titles", ids.as_slice()),
+        Some(Selection::Smart) => ("smart", &[][..]),
         _ => ("all", &[][..]),
     };
     let output = request
@@ -329,7 +338,9 @@ fn dry_run(command: Command, request: &Request, json_mode: bool) -> CliOutcome {
         format!(
             "{} 计划（dry-run）\n光驱 {drive}\n目标 {output}\n范围 {}\n",
             command.name(),
-            if title_ids.is_empty() {
+            if selection == "smart" {
+                "智能选片（执行时读盘，需人工选择时停止）".to_string()
+            } else if title_ids.is_empty() {
                 "全部".to_string()
             } else {
                 title_ids
@@ -434,7 +445,7 @@ fn schema_entry(program_name: &str, command: Command) -> Value {
             false,
             "boolean",
             if command == Command::Rip {
-                "抓取全部标题，与 --title ID 二选一。"
+                "抓取全部标题，不能与指定编号或智能选片同时使用。"
             } else {
                 "显式声明整盘范围，默认即为整盘。"
             },
@@ -445,7 +456,7 @@ fn schema_entry(program_name: &str, command: Command) -> Value {
             "--title",
             false,
             "string",
-            "指定标题 ID（可重复使用此参数指定不同 ID），或用 --title all 指定全部。",
+            "指定标题 ID（可多次使用）、smart 智能选片或 all 全部。smart 遇到歧义或已有相同输出时停止。",
         ));
     }
     let example = match command {

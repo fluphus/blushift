@@ -1,10 +1,10 @@
 import { tr } from "../i18n/text.ts";
-import { useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { SegmentedControl } from "./SegmentedControl";
 import { DisclosureBody } from "./DisclosureBody";
-import { episodeCode, planEpisodes } from "../lib/episodeMetadata";
-import type { EpisodeCatalog, EpisodeTarget } from "../lib/episodeMetadata";
-import { episodeWriteNfos, toErrorMessage } from "../lib/ipc";
+import { episodeCode, episodeGroups, planEpisodes } from "../lib/episodeMetadata";
+import type { AssignmentCatalog, EpisodeCatalog, EpisodeTarget } from "../lib/episodeMetadata";
+import { captureHistoryWriteNfos, episodeWriteNfos, toErrorMessage } from "../lib/ipc";
 import { useHostCapabilities } from "../lib/hostCapabilities";
 import { BangumiScrapeCard } from "./BangumiScrapeCard";
 import { TmdbScrapeCard } from "./TmdbScrapeCard";
@@ -13,6 +13,7 @@ import { useVideoSearch, type VideoSearch } from "./VideoSearch";
 import "./DiscMetadata.css";
 
 interface SeriesProps {
+  jobId?: string;
   disabled: boolean;
   files: EpisodeTarget[];
   start?: number;
@@ -20,8 +21,48 @@ interface SeriesProps {
   initial?: EpisodeCatalog;
 }
 
-function EpisodeAssignments({ catalog, files, start, season, disabled, saving, setSaving }: {
-  catalog: EpisodeCatalog;
+function EpisodeTitle({ name, label, disabled, changed, onCommit }: {
+  name: string;
+  label: string;
+  disabled: boolean;
+  changed: boolean;
+  onCommit: (value: string | null) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const discarded = useRef(false);
+  if (draft !== null) {
+    return <input type="text" className="episode-title-input" aria-label={label} value={draft}
+      autoFocus maxLength={1024} disabled={disabled}
+      onFocus={(event) => event.currentTarget.select()}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={() => {
+        if (!discarded.current) onCommit(draft.trim());
+        setDraft(null);
+      }}
+      onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing || !["Escape", "Enter"].includes(event.key)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        discarded.current = event.key === "Escape";
+        event.currentTarget.blur();
+      }} />;
+  }
+  return (
+    <span className="episode-title">
+      <button type="button" className="episode-title-edit" disabled={disabled}
+        aria-label={label} title={name || tr("填写集名")} onClick={() => {
+          discarded.current = false;
+          setDraft(name);
+        }}>{name || tr("填写集名")}</button>
+      {changed && !disabled && <button type="button" className="btn ghost small"
+        onClick={() => onCommit(null)}>{tr("还原")}</button>}
+    </span>
+  );
+}
+
+function EpisodeAssignments({ catalog, files, start, season, disabled, saving, setSaving, jobId }: {
+  jobId?: string;
+  catalog: AssignmentCatalog;
   files: EpisodeTarget[];
   saving: boolean;
   setSaving: (value: boolean) => void;
@@ -29,22 +70,27 @@ function EpisodeAssignments({ catalog, files, start, season, disabled, saving, s
   season: number;
   disabled: boolean;
 }) {
-  const { isWebUi } = useHostCapabilities();
+  const { isWebUi, can } = useHostCapabilities();
+  const useReceipt = !!jobId && can("capture_history_write_nfos") && can("capture_history_check");
+  const writable = !isWebUi || useReceipt;
+  const [corrected, setCorrected] = useState(new Map<number, string>());
   const [overrides, setOverrides] = useState(new Map<string, number | "skip">());
   const [saved, setSaved] = useState<string[]>([]);
   const [error, setError] = useState("");
   const working = useRef(false);
-  const plan = planEpisodes({ ...catalog, season }, files, start, overrides);
+  const plan = planEpisodes({ ...catalog, season }, files, start, overrides, corrected);
   const locked = disabled || saving;
   const numbers = [...new Set(catalog.episodes.map((t) => t.episodeNumber))].sort((a, b) => a - b);
 
   async function save() {
-    if (isWebUi || locked || working.current || !plan.valid) return;
+    if (!writable || locked || working.current || !plan.valid) return;
     working.current = true;
     setSaving(true);
     setError("");
     try {
-      setSaved(await episodeWriteNfos(plan.entries));
+      setSaved(useReceipt && jobId
+        ? await captureHistoryWriteNfos(jobId, plan.entries)
+        : await episodeWriteNfos(plan.entries));
     } catch (reason) {
       setError(toErrorMessage(reason));
     } finally {
@@ -59,7 +105,7 @@ function EpisodeAssignments({ catalog, files, start, season, disabled, saving, s
         <div className="episode-columns" aria-hidden="true">
           <span>{tr("文件名")}</span><span>{tr("集号")}</span><span>{tr("匹配标题")}</span>
         </div>
-        {plan.rows.map(({ target, episode, error: issue, title }) => (
+        {plan.rows.map(({ target, episode, error: issue, title, editable, original }) => (
           <div className="episode-match" key={target.path}>
             <span title={target.path}>
               {target.titleId != null && <span className="muted">#{target.titleId} · </span>}
@@ -81,15 +127,27 @@ function EpisodeAssignments({ catalog, files, start, season, disabled, saving, s
                 <option value={episode} disabled>{episodeCode(season, episode)}</option>}
               {numbers.map((n) => <option key={n} value={n}>{episodeCode(season, n)}</option>)}
             </select>
-            <span className={issue ? "episode-issue" : ""}>{issue ?? title}</span>
+            {writable && editable && typeof episode === "number" && (!issue || !title) ? (
+              <EpisodeTitle key={episode} name={title} label={tr("编辑 {0} 的集名", episodeCode(season, episode))}
+                disabled={locked || !!saved.length} changed={corrected.has(episode)}
+                onCommit={(value) => {
+                  const next = new Map(corrected);
+                  if (value === null || value === original) next.delete(episode);
+                  else next.set(episode, value);
+                  setCorrected(next);
+                  setError("");
+                }} />
+            ) : <span className={issue ? "episode-issue" : ""}>{issue ?? title}</span>}
           </div>
         ))}
       </div>
       {error && <span className="hint-line" role="alert">{error}</span>}
       {saved.length ? (
         <span role="status" title={saved.join("\n")}>{tr("已在视频旁写入 {0} 份分集 NFO。", saved.length)}</span>
-      ) : isWebUi ? (
-        <span className="muted">{tr("请在桌面端写入分集 NFO。")}</span>
+      ) : !writable ? (
+        <span className="muted">{jobId
+          ? tr("当前连接无法写入分集 NFO。")
+          : tr("WebUI 仅允许为抓取记录中的视频写入分集 NFO。")}</span>
       ) : (
         <div className="episode-confirm">
           <button type="button" className="btn primary small" disabled={locked || !plan.valid}
@@ -100,7 +158,7 @@ function EpisodeAssignments({ catalog, files, start, season, disabled, saving, s
   );
 }
 
-function SeriesMetadata({ disabled, files, start = 1, season = 1, initial, search }: SeriesProps & { search: VideoSearch }) {
+function SeriesMetadata({ disabled, files, start = 1, season = 1, initial, search, jobId }: SeriesProps & { search: VideoSearch }) {
   const [regularStart, setRegularStart] = useState(String(season === 0 ? 1 : start));
   const [specialStart, setSpecialStart] = useState(String(season === 0 ? start : 1));
   const [seasonText, setSeasonText] = useState(String(season || 1));
@@ -134,7 +192,7 @@ function SeriesMetadata({ disabled, files, start = 1, season = 1, initial, searc
         }
         return (
           <EpisodeAssignments key={JSON.stringify([catalog.source, catalog.id, n, first])}
-            catalog={catalog} files={files} saving={search.saving} setSaving={search.setSaving}
+            catalog={catalog} files={files} jobId={jobId} saving={search.saving} setSaving={search.setSaving}
             start={first} season={n} disabled={locked} />
         );
       }}
@@ -172,7 +230,7 @@ function MetadataGroup({ title, controls, series, split, initial, children }: {
         </DisclosureBody>
       </div>
       {open && series && <p className="metadata-footnote">
-        {tr("可调整集号或跳过花絮。只新增同名 NFO，保留原视频和已有资料。")}
+        {tr("可改集号、点击集名纠错或跳过花絮。只新增同名 NFO，保留原视频和已有资料。")}
       </p>}
     </section>
   );
@@ -194,33 +252,87 @@ const SCOPES = [
 ] as const;
 
 interface Props {
+  jobId?: string;
   keyword: string;
+  catalogName?: string;
   disabled: boolean;
   targets: EpisodeTarget[];
   onSplit: (path: string) => void;
 }
 
+function SeasonAssignments({ group, shared, separate, jobId, disabled, active }: {
+  group: ReturnType<typeof episodeGroups>[number];
+  shared: VideoSearch;
+  separate: boolean;
+  jobId?: string;
+  disabled: boolean;
+  active: boolean;
+}) {
+  const { files, series } = group;
+  const local = series?.catalog;
+  const [online, setOnline] = useState(false);
+  const [visited, setVisited] = useState(active);
+  useEffect(() => { if (active) setVisited(true); }, [active]);
+  // Mixed discs keep independent regular/special results and corrections.
+  const own = useVideoSearch(shared.keyword, shared.source, shared.filter);
+  const search = separate ? { ...own, saving: shared.saving, setSaving: shared.setSaving } : shared;
+  if (!active && !visited) return null;
+  return (
+    <div className="metadata-season" hidden={!active}>
+      {local && <div className="episode-row">
+        <span>{local.showTitle} · TheDiscDB</span>
+        <button type="button" className="btn small ghost" disabled={disabled || search.saving}
+          onClick={() => setOnline(!online)}>{online ? tr("使用盘表") : tr("搜索其他资料")}</button>
+      </div>}
+      {local && series && <div className="metadata-season" hidden={online}>
+        <EpisodeAssignments catalog={local} files={files} jobId={jobId} saving={search.saving} setSaving={search.setSaving}
+          start={series.start} season={local.season} disabled={disabled} />
+      </div>}
+      {(!local || online) && <SeriesMetadata search={search} files={files} jobId={jobId} disabled={disabled}
+        season={series?.season} start={series?.start} />}
+    </div>
+  );
+}
+
 /** 写入范围只决定如何使用资料。来源和检索词独立于范围，文件操作留在对应的视频行。 */
-export function DiscMetadata({ targets, keyword, disabled, onSplit }: Props) {
+export function DiscMetadata({ targets, keyword, catalogName, disabled, onSplit, jobId }: Props) {
   const single = targets.length === 1;
-  const [scope, setScope] = useState<(typeof SCOPES)[number]["value"]>(single ? "whole" : "episodes");
-  const search = useVideoSearch(keyword, single ? "TMDB" : "Bangumi");
+  const groups = episodeGroups(targets, catalogName ?? "");
+  const [selected, setSelected] = useState<number>();
+  const season = groups.find((g) => g.series?.season === selected)?.series?.season ?? groups[0].series?.season;
+  const defaultWhole = single && !groups[0].series && !targets[0].compilation;
+  const [scope, setScope] = useState<(typeof SCOPES)[number]["value"]>(defaultWhole ? "whole" : "episodes");
+  const search = useVideoSearch(keyword, defaultWhole ? "TMDB" : "Bangumi");
   const episodes = scope === "episodes";
   const video = { search, disabled, applyTargets: targets };
   return (
     <MetadataGroup title={tr("匹配资料")} series={episodes}
       controls={<SegmentedControl underline label={tr("资料写入范围")} options={SCOPES} value={scope}
         disabled={disabled || search.saving} onChange={setScope} />}>
-      {episodes && single && (
+      {episodes && single && !groups[0].series && (
         <div className="episode-row episode-split-hint">
           <span>{tr("一个文件包含多集？先拆分，再给每集匹配资料。")}</span>
           <button type="button" className="btn small ghost" disabled={disabled || search.saving}
             onClick={() => onSplit(targets[0].path)}>{tr("无损拆分")}</button>
         </div>
       )}
-      {episodes ? <SeriesMetadata search={search} files={targets} disabled={disabled} />
-        : search.source === "TMDB" ? <TmdbScrapeCard {...video} />
-        : <BangumiScrapeCard {...video} mode="video" />}
+      {episodes && groups.length > 1 && (
+        <div className="episode-row">
+          <select value={season} aria-label={tr("盘内分集")} disabled={disabled || search.saving}
+            onChange={(event) => setSelected(Number(event.target.value))}>
+            {groups.map(({ series, files }) => (
+              <option key={series?.season} value={series?.season}>
+                {series?.season === 0 ? tr("特别篇") : tr("第 {0} 季", series?.season ?? 1)} · {files.length}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+      {episodes && groups.map((group) => <SeasonAssignments key={group.series?.season ?? "unknown"} group={group}
+        shared={search} separate={groups.length > 1} jobId={jobId} disabled={disabled}
+        active={season === group.series?.season} />)}
+      {!episodes && (search.source === "TMDB" ? <TmdbScrapeCard {...video} />
+        : <BangumiScrapeCard {...video} mode="video" />)}
     </MetadataGroup>
   );
 }

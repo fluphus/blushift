@@ -618,6 +618,8 @@ export interface DepsProgressEvent {
 export interface DriveSummary {
   /** Windows 盘符（如 "F"）或 Linux 光驱编号（如 "sr0"）。 */
   drive: string;
+  /** 自动备份策略的设备键。旧宿主未提供时按 slot:F / slot:sr0 查找。 */
+  policyKey?: string;
   /** 系统设备描述符，与托盘状态无关。旧版或无法查询时省略，单项未知为空串。 */
   identity?: { vendor: string; product: string; revision: string };
   /** Windows 卷信息可读或 Linux 光驱已就绪。音频 CD 即使有盘也可能为 false。 */
@@ -2467,8 +2469,68 @@ export interface BdParserStatsDto {
   lastUnknown: string | null;
 }
 
-/** `disc_list_titles` 返回：光盘信息 + 标题列表 + 假轨道诊断 + HK 摘要。 */
+/** Local disc catalog information, keyed by the probed MakeMKV title ID. */
+export interface DiscGuideMatch {
+  titleId: number;
+  kind: string;
+  name: string;
+  season: number | null;
+  episode: number | null;
+  endEpisode: number | null;
+  chapterNames: string[];
+}
+
+export interface DiscGuide {
+  layoutKey: string;
+  recommendedIds: number[];
+  needsReview: boolean;
+  strategy: "features" | "episode" | "movie" | "compilation" | "review";
+  groups: { compilation: number; parts: number[] }[];
+  labels: { language: string; name: string; number: number | null; total: number | null }[];
+  edition: { name: string; release: string; disc: string; format: string } | null;
+  matches: DiscGuideMatch[];
+  ambiguousEdition: boolean;
+}
+
+export interface CaptureOutput {
+  path: string;
+  sizeBytes: number | null;
+  modifiedMs: number | null;
+  titleId: number | null;
+  mpls: number | null;
+  metadata: DiscGuideMatch | null;
+}
+
+export interface CaptureRecord {
+  version: number;
+  jobId: string;
+  finishedAt: string;
+  drive: string | null;
+  mode: "mkv" | "cd" | "backup";
+  outcome: string;
+  origin: string;
+  name: string;
+  destination: string | null;
+  files: CaptureOutput[];
+  layoutKey: string | null;
+  titleIds: number[];
+  edition: DiscGuide["edition"];
+  errorCode: string | null;
+  decrypted: boolean | null;
+}
+
+export type CaptureQuery =
+  | { kind: "job"; jobId: string }
+  | { kind: "mkv"; layoutKey: string; titleIds: number[] }
+  | { kind: "cd"; toc: CdTocDto };
+
+export interface CheckedCapture {
+  record: CaptureRecord;
+  available: boolean[];
+}
+
 export interface DiscTitlesDto {
+  guide?: DiscGuide;
   /** 物理光驱盘符（大写字母，不含冒号）；ISO/目录源为 null。 */
   drive: string | null;
   /** MakeMKV disc index（ISO/目录源为 null）。 */
@@ -2610,6 +2672,7 @@ export interface DiscProbeStatusDto {
 
 /** `makemkv_rip_start` 请求。 */
 export interface BdRipRequestDto extends BdSourceSwitchOverrides {
+  expectedLayoutKey?: string;
   /** 物理光驱盘符（三选一）。 */
   drive?: string | null;
   /** ISO 绝对路径（三选一）。 */
@@ -2877,15 +2940,15 @@ export interface BdRipJobStatusDto {
 }
 
 /* ════════════════════════════════════════════════════════════════════════
- * 章节名 OCR（单主轨）：MPLS 时间戳 + 菜单 OCR + 写入 MKV
+ * 章节编辑：MPLS / MKV 时间戳 + 名称校对 + 写入 MKV
  *
  * 后端契约见 `src-tauri/src/chapter_menu/mod.rs`（字段 camelCase）：
- * - **时间唯一来源** `chapter_scan`（MPLS PlayListMark，`timestampSource: "mpls"`）；
- * - **名称唯一来源** `chapter_ocr`（当前 mpv 菜单截图）；
- * - `chapter_apply` 把「MPLS startNs + 编辑后的 name」写入 MKV，绝不使用菜单/手输时间。
+ * - `chapter_scan` 读取 MPLS PlayListMark 或 MKV 内嵌章节；
+ * - 名称可以来自 MKV、盘表、菜单识别或手动校对；
+ * - `chapter_apply` 只写入扫描得到的 startNs 和确认后的名称。
  * ════════════════════════════════════════════════════════════════════════ */
 
-/** 单个 MPLS 章节时间（`chapter_scan.chapters[]`；ns 相对播放列表起点）。 */
+/** 单个章节时间（`chapter_scan.chapters[]`；ns 相对视频起点）。 */
 export interface ChapterMarkDto {
   /** 0 基顺序（与 `chapter_ocr.candidates[].index` 对齐）。 */
   index: number;
@@ -2914,11 +2977,11 @@ export interface ChapterPlaylistCandidateDto {
   chapterCount: number;
 }
 
-/** `chapter_scan` 返回（时间来自 MPLS；`timestampSource` 恒为 `"mpls"`）。 */
+/** `chapter_scan` 返回的 MPLS 或 MKV 章节时间轴。 */
 export interface ChapterScanDto {
-  /** 传入源原样回显（盘符 / ISO / BDMV / PLAYLIST / .mpls）。 */
+  /** 传入源原样回显（盘符 / ISO / BDMV / PLAYLIST / .mpls / 本机 .mkv）。 */
   source: string;
-  /** 实际播放列表位置（ISO 内为 `iso:<镜像路径>::BDMV/PLAYLIST/<id>.mpls`）。 */
+  /** 实际播放列表位置，读取内嵌章节时为 MKV 本身。 */
   playlistPath: string;
   /** 是否来自 ISO 内 UDF。 */
   iso: boolean;
@@ -2932,11 +2995,13 @@ export interface ChapterScanDto {
   totalDurationNs: number;
   playitems: ChapterPlayItemDto[];
   chapters: ChapterMarkDto[];
+  /** MKV 内嵌名按 chapters 原始位置逐项对应，未命名的位置保留空字符串。 */
+  embeddedNames?: string[];
   marksTotal: number;
   marksIgnored: number;
   candidates: ChapterPlaylistCandidateDto[];
   warnings: string[];
-  /** 时间来源标记：`"mpls"`（UI 据此说明「时间来自播放列表，不来自菜单」）。 */
+  /** 时间来源标记为 `"mpls"` 或 `"mkv"`。 */
   timestampSource: string;
 }
 
@@ -4914,8 +4979,11 @@ export interface WebUiOpenResultDto {
 /** 视频自动抓取模式：整盘备份（保留原盘结构）或 MKV（按 mkvScope 抓标题）。 */
 export type HeadlessMode = "backup" | "mkv";
 
-/** MKV 抓取范围：全部标题（受 minLengthSeconds 过滤）或仅最长正片。 */
-export type HeadlessMkvScope = "all" | "main";
+/** MKV 抓取范围：全部标题、最长正片或智能选片。 */
+export type HeadlessMkvScope = "all" | "main" | "smart";
+
+/** 没有单独设置的光驱继承全局策略。 */
+export type HeadlessDrivePolicy = "observe" | "backup" | "smart" | "review";
 
 /** 运行时任务种类：视频备份/MKV 或 Audio CD 抓轨（状态/结果 DTO 的 `mode`）。 */
 export type HeadlessRunMode = HeadlessMode | "cd";
@@ -4927,6 +4995,8 @@ export type HeadlessCdAudioMode = "perfect" | "master";
 export interface HeadlessSettings {
   /** 总开关；关闭后不自动处理新插入的光盘。 */
   enabled: boolean;
+  /** 设备键优先，兼容按槽位保存的偏好。 */
+  drivePolicies?: Record<string, HeadlessDrivePolicy>;
   /** 输出目录绝对路径（空串 = 未设置；启用时前端/后端都会拒绝）。 */
   outputDir: string;
   /** 最大并发光驱数（1..=4，默认 1）；超出上限的光驱 FIFO 排队。 */
@@ -4991,7 +5061,7 @@ export interface HeadlessRunResultDto {
   drive: string;
   mode: HeadlessRunMode;
   origin: "insert" | "manual" | "startup";
-  outcome: "success" | "failed" | "cancelled";
+  outcome: "success" | "failed" | "cancelled" | "skipped";
   message: string;
   /** 成功后的最终输出位置（失败/取消为 null）。 */
   destination: string | null;
@@ -5037,9 +5107,22 @@ export interface HeadlessPendingDriveDto {
   remainingSeconds: number;
 }
 
-/** `headless_status` / `headless_run_now` / `headless_cancel` 返回。 */
+/** 一次选片请求只对这次插入的光盘有效。 */
+export interface HeadlessReviewDto {
+  reviewId: string;
+  drive: string;
+  reason: "similar" | "manual" | "ambiguous" | "duplicate";
+  duplicateJobId?: string;
+  titles: DiscTitlesDto;
+}
+
+/** `headless_status` / `headless_run_now` / `headless_cancel` / `headless_resolve_review` 返回。 */
 export interface HeadlessStatusDto {
+  /** Runtime-only. Older hosts do not distinguish this from the stored switch. */
+  triggerState?: "disabled" | "ready" | "unavailable";
   settings: HeadlessSettings;
+  settingsRevision?: string;
+  reviews?: HeadlessReviewDto[];
   settingsPath: string;
   warning: string | null;
   phase: string;

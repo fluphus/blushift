@@ -106,6 +106,7 @@ fn help_lists_the_entire_unified_command_surface() {
         "serve",
         "daemon",
         "drives",
+        "history",
         "cd probe",
         "cd rip --request",
         "ps probe --source",
@@ -183,6 +184,7 @@ fn help_composes_with_json_for_the_unified_commands() {
         (&["serve"], "serve"),
         (&["daemon"], "daemon"),
         (&["drives"], "drives"),
+        (&["history"], "history"),
         (&["disc"], "disc"),
         (&["disc", "probe"], "disc probe"),
         (&["disc", "titles"], "disc titles"),
@@ -455,6 +457,7 @@ fn schema_and_capabilities_cover_the_same_invocations() {
         ("serve", true, true, false),
         ("daemon", true, true, false),
         ("drives", false, false, false),
+        ("history", false, false, false),
         ("disc probe", false, false, false),
         ("disc titles", false, false, false),
         ("disc rip", true, true, false),
@@ -640,7 +643,78 @@ fn physical_disc_export_plans_require_drive_and_do_not_create_output() {
         assert_eq!(plan["plan"]["output"], output.to_str().unwrap());
         assert!(!output.exists());
     }
+    let args = [
+        "disc",
+        "rip",
+        "--drive",
+        drive,
+        "--output",
+        output.to_str().unwrap(),
+        "--title",
+        "smart",
+        "--dry-run",
+        "--json",
+    ];
+    let smart = run(&args);
+    assert_eq!(smart.exit_code, cli::EXIT_OK, "{}", smart.stderr);
+    let value = json_outcome(&smart);
+    assert_eq!(value["plan"]["selection"], "smart");
+    assert_eq!(value["plan"]["title_ids"], json!([]));
+    for conflict in [
+        &["--all"][..],
+        &["--title", "3"],
+        &["--title", "smart"],
+        &["--title", "all"],
+    ] {
+        let mut more = args.to_vec();
+        more.extend_from_slice(conflict);
+        assert_eq!(run(&more).exit_code, cli::EXIT_USAGE, "{more:?}");
+    }
+    assert!(!output.exists());
     std::fs::remove_dir(root).unwrap();
+}
+
+#[test]
+fn history_reads_only_the_local_index_after_restart() {
+    let root = temp_root("history");
+    let history = root.join("Blushift").join("capture-history");
+    let list = || {
+        let output = Command::new(bin())
+            .env("XDG_DATA_HOME", &root)
+            .env("LOCALAPPDATA", &root)
+            .env("HOME", &root)
+            .env("USERPROFILE", &root)
+            .args(["history", "--json"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["command"], "history");
+        result["records"].clone()
+    };
+    assert_eq!(list(), json!([]));
+    assert!(!history.exists());
+    std::fs::create_dir_all(&history).unwrap();
+    let record = json!({
+        "version": 1, "jobId": "bd-42", "finishedAt": "2026-01-02T03:04:05Z",
+        "mode": "mkv", "origin": "manual", "outcome": "success", "name": "Episode 7",
+        "files": [{"path": root.join("offline.mkv"), "titleId": 7}], "titleIds": [7]
+    });
+    std::fs::write(history.join("capture-bd-42.json"), record.to_string()).unwrap();
+    std::fs::write(history.join("capture-bad.json"), b"{").unwrap();
+    let reopened = list();
+    assert_eq!(reopened.as_array().unwrap().len(), 1);
+    assert_eq!(reopened[0]["jobId"], "bd-42");
+    assert_eq!(reopened[0]["files"][0]["titleId"], 7);
+    assert_eq!(
+        run(&["history", "--file", "other", "--json"]).exit_code,
+        cli::EXIT_USAGE
+    );
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -928,6 +1002,40 @@ fn config_validate_reads_stdin_and_reports_v2_fallbacks() {
     assert_eq!(value["valid"], true);
     assert_eq!(value["source"], "stdin");
     assert_eq!(value["normalized"]["mode"], "mkv");
+
+    let mut smart = valid.clone();
+    smart["mkvScope"] = json!(" Smart ");
+    smart["drivePolicies"] =
+        json!({"slot:sr10": "review", "slot:F": "inherit", "slot:G": "observe"});
+    let validate = |settings: &Value| {
+        let out = run_stdin(
+            &["config", "validate", "--file", "-", "--json"],
+            &settings.to_string(),
+        );
+        assert_eq!(out.exit_code, cli::EXIT_OK, "{}", out.stderr);
+        json_outcome(&out)
+    };
+    let checked = validate(&smart);
+    assert_eq!(checked["normalized"]["mkvScope"], "smart");
+    assert_eq!(
+        checked["normalized"]["drivePolicies"],
+        json!({"slot:sr10":"review", "slot:G":"observe"})
+    );
+    assert_eq!(checked["normalized"]["enabled"], true);
+    smart["drivePolicies"]["slot:sr36"] = json!("smart");
+    let invalid = run_stdin(
+        &["config", "validate", "--file", "-", "--json"],
+        &smart.to_string(),
+    );
+    assert_eq!(invalid.exit_code, cli::EXIT_USAGE);
+    let error = json_outcome(&invalid);
+    assert_eq!(error["error"]["code"], "HEADLESS_CONFIG_INVALID");
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("drivePolicies")
+    );
 
     let repairable = json!({
         "outputDir": "relative/out",

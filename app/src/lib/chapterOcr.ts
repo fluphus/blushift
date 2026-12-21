@@ -10,11 +10,11 @@
  *   模型下载**只在用户点击时**发生（本模块只做状态文案与大小格式化，绝不触发安装）；
  * - **按产物绑定**：结果行按抓取任务记录或 MakeMKV 输出名关联标题与 MPLS。
  *   仅凭标题名、勾选状态或时长得出的建议需由用户选定；
- * - **时间只认 MPLS**：本模块只透传 `chapter_scan.chapters[].startNs`，绝不从菜单文案/用户输入
+ * - **时间只认扫描结果**：本模块只透传 `chapter_scan.chapters[].startNs`，绝不从菜单文案/用户输入
  *   推断时间（`formatChapterTimestamp` 只做展示格式化）；
  * - **手动纠错永不丢**：重新 OCR 时 `mergeChapterRowsWithOcr` 保留 `edited=true` 的章节名。
  *
- * 名称来源 = OCR 候选（或用户编辑）；时间来源 = MPLS；两者在写入前只在
+ * 名称来源 = 内嵌名称、盘表、OCR 候选或用户编辑；时间来源 = MPLS 或 MKV；两者在写入前只在
  * `buildChapterApplyPayload` 合并，不在 UI 状态里互相覆盖。
  */
 
@@ -31,6 +31,7 @@ import type {
   ChapterOcrDto,
   ChapterOcrEngine,
   ChapterScanDto,
+  DiscGuideMatch,
   PaddleOcrStatusDto,
 } from "./types";
 
@@ -868,25 +869,25 @@ export function resolveChapterScanSource(
 /* ─── OCR 候选 → 可编辑行（保留手动修改 / 软排除 / 多页合并）──────────────── */
 
 /**
- * 章节名 OCR 表格中的一行（时间来自 MPLS，名称可编辑）。
+ * 章节名 OCR 表格中的一行（时间来自扫描结果，名称可编辑）。
  *
  * 行**永不因排除而删除/重排**：`exclusion` 只是软排除（写入与批量粘贴均保留排除状态），
- * 保证用户的手动修改和 MPLS 时间不会因为删除行而错位。
+ * 保证用户的手动修改和章节时间不会因为删除行而错位。
  */
 export interface ChapterOcrRow {
   /** 0 基章节序号（`chapter_scan.chapters[].index`；仅展示，不用于跨次对齐）。 */
   index: number;
-  /** 章节起点（ns，来自 MPLS；**唯一时间来源**；跨次合并按它对齐）。 */
+  /** 章节起点（ns，来自扫描结果；跨次合并按它对齐）。 */
   startNs: number;
-  /** 章节时长（ns，来自 MPLS；仅展示）。 */
+  /** 章节时长（ns，来自扫描结果；仅展示）。 */
   durationNs: number;
   /** 当前章节名（OCR 候选或用户编辑，已 trim）。 */
   name: string;
   /** 用户是否手动改过该名称（重新 OCR 时保留）。 */
   edited: boolean;
-  /** 本次 OCR 的原始候选名（`null` = 无候选，使用 Chapter N 兜底）。 */
+  /** 当前时间点的原始候选名（`null` = 无候选，使用 Chapter N 兜底）。 */
   candidateName: string | null;
-  /** 候选来源：`number_label` / `ocr_line` / `fallback` / `null`。 */
+  /** 候选来源包括 `embedded` / `disc_guide` / OCR 引擎标记 / `fallback` / `null`。 */
   candidateSource: string | null;
   /** OCR 识别到的章节号（诊断；`null` = 未识别到）。 */
   candidateLabel: number | null;
@@ -976,8 +977,10 @@ function indexRowsByStartNs(rows: readonly ChapterOcrRow[] | undefined): Map<num
 }
 
 export interface MergeChapterRowsInput {
-  /** MPLS 章节（顺序即行顺序）。 */
+  /** 扫描章节（顺序即行顺序）。 */
   chapters: readonly ChapterMarkDto[];
+  /** 仅从已校验的 MKV 时间轴传入，保留空项。 */
+  embeddedNames?: readonly string[];
   /** 本次 OCR 候选（按 `index` 对齐）。 */
   candidates: readonly ChapterCandidateDto[];
   /** 上一次的行（用于保留手动修改；省略 = 首次 OCR）。 */
@@ -987,7 +990,7 @@ export interface MergeChapterRowsInput {
 }
 
 /**
- * 按 MPLS 章节数生成/更新可编辑行。
+ * 按扫描得到的章节数生成/更新可编辑行。
  *
  * 兼容两种调用方式（旧对象式 / 新位置参数式）：
  * - `mergeChapterRowsWithOcr({ chapters, candidates, previous, totalDurationNs })`
@@ -1030,12 +1033,22 @@ export function mergeChapterRowsWithOcr(
     const index = chapter.index;
     const candidate = findCandidate(input.candidates, index);
     const previous = previousByStart.get(chapter.startNs);
-    const incoming = candidateRowFields(candidate, index);
+    const embedded = input.embeddedNames?.length === chaptersLength
+      ? input.embeddedNames[position]?.trim() : "";
+    const incoming: CandidateRowFields = embedded
+      ? { name: embedded, candidateName: embedded, candidateSource: "embedded", candidateLabel: null, padded: false }
+      : candidateRowFields(candidate, index);
     const base = {
       index,
       startNs: chapter.startNs,
       durationNs: chapter.durationNs,
     };
+
+    // 保留已采用的盘表名、内嵌名，连同原位的恢复值。手改或拖动后的名称也不会被重识覆盖。
+    if (previous && hasFixedChapterCandidate(previous) &&
+        (previous.edited || previous.candidateSource === "disc_guide" || !input.embeddedNames)) {
+      return { ...previous, ...base };
+    }
 
     /* 1. 手动修改永远保留（按 startNs 对齐，不受行号/软排除影响）。 */
     if (previous?.edited) {
@@ -1057,7 +1070,7 @@ export function mergeChapterRowsWithOcr(
      *    （例如第 1 页识别 1–6，第 2 页只识别 7–12 并把 1–6 补成 Chapter N）。
      *    此时保留上一页的真实名称，而不是被本页的兜底名覆盖。
      */
-    if (previous !== undefined && !previous.padded && incoming.padded) {
+    if (previous !== undefined && !previous.padded && incoming.padded && previous.candidateSource !== "embedded") {
       return {
         ...previous,
         ...base,
@@ -1101,6 +1114,7 @@ export function buildChapterOcrRows(
 ): ChapterOcrRow[] {
   return mergeChapterRowsWithOcr({
     chapters: scan.chapters,
+    embeddedNames: scan.timestampSource === "mkv" ? scan.embeddedNames : undefined,
     candidates: ocr.candidates,
     previous,
     totalDurationNs: scan.totalDurationNs,
@@ -1117,7 +1131,7 @@ export function buildChapterRowsFromScanAndOcr(
 }
 
 /**
- * **仅读时间 / 手动模式**：直接从 MPLS 章节生成 `Chapter N` 行（不需要 mpv/OCR）。
+ * **手动模式**：保留 MKV 内嵌名称，未命名章节生成 `Chapter N` 行（不需要 mpv/OCR）。
  *
  * 已校对和已识别的名称按 `startNs` 保留，新增章节用占位名。
  */
@@ -1127,23 +1141,89 @@ export function buildManualChapterRows(
 ): ChapterOcrRow[] {
   return mergeChapterRowsWithOcr({
     chapters: scan.chapters,
+    embeddedNames: scan.timestampSource === "mkv" ? scan.embeddedNames : undefined,
     candidates: [],
     previous: previousRows,
     totalDurationNs: scan.totalDurationNs,
   });
 }
 
+/** 只接受主机本地绝对路径。相对文件、URL、UNC 及设备路径不作为内嵌时间轴。 */
+export function isLocalChapterMkv(source: string): boolean {
+  const path = source.trim();
+  return /^(?:[A-Za-z]:[\\/]|\/(?![\\/]))/u.test(path) && /[\\/][^\\/]+\.mkv$/iu.test(path) &&
+    !hasControlChars(path) && !path.split(/[\\/]/u).includes("..");
+}
+
+/** 盘表按原始章号对应，排除项、未命名项和结束标记都占据原位。 */
+export function hasOrderedChapterMarks(scan: ChapterScanDto): boolean {
+  if (!Number.isSafeInteger(scan.totalDurationNs) || scan.totalDurationNs <= 0) return false;
+  return scan.chapters.every((mark, index, marks) =>
+    mark?.index === index && Number.isSafeInteger(mark.startNs) && mark.startNs >= 0 && mark.startNs <= scan.totalDurationNs &&
+    (index === 0 || mark.startNs > marks[index - 1].startNs));
+}
+
 /** 命名和拆分使用相同来源校验。用户指定了播放列表时不可回退到最长标题。 */
 export function isChapterScanFor(scan: ChapterScanDto, source: string, mplsId: number | string | null): boolean {
-  return scan.source === source.trim() && scan.timestampSource === "mpls" &&
+  const path = source.trim();
+  if (!path || scan.source !== path) return false;
+  if (/\.mkv$/iu.test(path)) {
+    return isLocalChapterMkv(path) && mplsId === null && scan.timestampSource === "mkv" &&
+      scan.playlistId === null && scan.playlistPath === path &&
+      Array.isArray(scan.playitems) && scan.playitems.length === 0 && Array.isArray(scan.chapters) &&
+      hasOrderedChapterMarks(scan) &&
+      scan.chapters.every((mark, i, marks) => Number.isSafeInteger(mark.durationNs) && mark.durationNs > 0 &&
+        mark.durationNs <= (marks[i + 1]?.startNs ?? scan.totalDurationNs) - mark.startNs) &&
+      Array.isArray(scan.embeddedNames) && scan.embeddedNames.length === scan.chapters.length &&
+      scan.embeddedNames.every((name) => typeof name === "string");
+  }
+  return scan.timestampSource === "mpls" && !/\.mkv$/iu.test(scan.playlistPath) &&
     (mplsId === null || scan.playlistId === String(mplsId).padStart(5, "0"));
 }
 
 export function sameChapterTimeline(left: ChapterScanDto, right: ChapterScanDto): boolean {
-  return left.source === right.source && left.timestampSource === "mpls" && right.timestampSource === "mpls" &&
+  return left.source === right.source && left.timestampSource === right.timestampSource &&
+    isChapterScanFor(left, left.source, null) && isChapterScanFor(right, right.source, null) &&
     left.playlistId === right.playlistId && left.playlistPath === right.playlistPath &&
     left.totalDurationNs === right.totalDurationNs && left.chapters.length === right.chapters.length &&
-    left.chapters.every(({ startNs }, index) => startNs === right.chapters[index].startNs);
+    left.chapters.every(({ index, startNs, durationNs }, i) => index === right.chapters[i].index &&
+      startNs === right.chapters[i].startNs && durationNs === right.chapters[i].durationNs);
+}
+
+export function hasFixedChapterCandidate(row: ChapterOcrRow): boolean {
+  return row.candidateSource === "embedded" || row.candidateSource === "disc_guide";
+}
+
+/** 父级只传单标题匹配。手动切到其它标题或换文件后不沿用原盘表。 */
+export function chapterGuideForTarget(
+  guide: DiscGuideMatch | null | undefined, titleId: number | null | undefined,
+): DiscGuideMatch | null {
+  return guide && Array.isArray(guide.chapterNames) && typeof guide.name === "string" &&
+    Number.isSafeInteger(guide.titleId) && guide.titleId >= 0 &&
+    (titleId === undefined || guide.titleId === titleId) ? guide : null;
+}
+
+/** 只填尚未编辑的默认空位。先验证整条时间轴，再按原位取名，空项绝不前移。 */
+export function fillChapterGuideNames(
+  scan: ChapterScanDto, rows: ChapterOcrRow[], names: readonly string[],
+): { rows: ChapterOcrRow[]; count: number; aligned: boolean } {
+  const aligned = names.length > 0 && names.length === scan.chapters.length &&
+    rows.length === scan.chapters.length && isChapterScanFor(scan, scan.source, null) && hasOrderedChapterMarks(scan) &&
+    rows.every((row, i) => row.index === i && row.startNs === scan.chapters[i].startNs);
+  if (!aligned) return { rows, count: 0, aligned };
+  let count = 0;
+  const next = rows.map((row, i) => {
+    const name = typeof names[i] === "string" ? names[i].trim() : "";
+    if (row.exclusion || row.edited || row.candidateName || hasFixedChapterCandidate(row) ||
+        (scan.timestampSource === "mkv" && scan.embeddedNames?.[i]?.trim()) ||
+        (row.name.trim() && (!row.padded || !isPlaceholderChapterName(row.name))) ||
+        !name || isPlaceholderChapterName(name) || name.length > CHAPTER_NAME_MAX_LENGTH || hasControlChars(name)) {
+      return row;
+    }
+    count++;
+    return { ...row, name, candidateName: name, candidateSource: "disc_guide", candidateLabel: null, padded: false };
+  });
+  return { rows: count ? next : rows, count, aligned };
 }
 
 export interface ChapterNameDraft {
@@ -1157,7 +1237,8 @@ export function chapterNamesForSplit(
   draft: ChapterNameDraft | null, mkvPath: string, scan: ChapterScanDto,
 ): Map<number, string> {
   const names = new Map<number, string>();
-  if (!draft || !mkvPath.trim() || draft.mkvPath !== mkvPath || !sameChapterTimeline(draft.scan, scan)) return names;
+  if (!draft || !mkvPath.trim() || draft.mkvPath !== mkvPath || !sameChapterTimeline(draft.scan, scan) ||
+      (scan.timestampSource === "mkv" && scan.source !== mkvPath.trim())) return names;
   for (const row of draft.rows) {
     const name = row.name.trim();
     if (row.exclusion || row.padded || !name || isPlaceholderChapterName(name) || name.length > CHAPTER_NAME_MAX_LENGTH ||
@@ -1165,6 +1246,22 @@ export function chapterNamesForSplit(
     names.set(row.startNs, name);
   }
   return names;
+}
+
+/** 逐章拆分可直接借用文件内嵌名。匹配的草稿优先，包括手动留空和排除。 */
+export function chapterSplitNameSources(
+  draft: ChapterNameDraft | null, mkvPath: string, scan: ChapterScanDto, guideNames: readonly string[],
+) {
+  const reviewed = draft?.mkvPath === mkvPath && sameChapterTimeline(draft.scan, scan);
+  const rows = reviewed ? [...draft.rows] : buildManualChapterRows(scan);
+  const names = chapterNamesForSplit({ mkvPath, scan, rows }, mkvPath, scan);
+  const guide = new Map<number, string>();
+  if (mkvPath.trim() && (scan.timestampSource !== "mkv" || scan.source === mkvPath.trim())) {
+    fillChapterGuideNames(scan, rows, guideNames).rows.forEach((row, i) => {
+      if (row !== rows[i]) guide.set(row.startNs, row.name);
+    });
+  }
+  return { names, reviewed, guide };
 }
 
 /**
@@ -1245,7 +1342,7 @@ export function editedChapterRowCount(rows: readonly ChapterOcrRow[]): number {
 }
 
 /**
- * 从纯文本批量填入章节名（蓝光网/维基/Bangumi 曲目表；**时间仍只来自 MPLS**）。
+ * 从纯文本批量填入章节名（蓝光网/维基/Bangumi 曲目表；时间只来自扫描结果）。
  *
  * - 按行拆分，忽略空行；
  * - 只剥离「章号前缀」（`01. ` / `2、` / `03 - ` / `1) ` / `01: ` / `01 ` /
@@ -1394,7 +1491,7 @@ export function fillEmptyAndPlaceholderDefaults(
 }
 
 /**
- * 写入 MKV 的请求体：**只包含生效（`exclusion === null`）行**，名称 trim，`startNs` 原样来自 MPLS。
+ * 写入 MKV 的请求体：**只包含生效（`exclusion === null`）行**，名称 trim，`startNs` 原样来自扫描结果。
  *
  * 空名称**不会**在这里被悄悄改成 `Chapter N`：调用方必须先通过
  * {@link validateChapterRows} 处理空项。绝不重新计算/猜测时间。
@@ -1421,7 +1518,7 @@ function pad3(value: number): string {
 }
 
 /**
- * MPLS 起点 ns → `h:mm:ss.mmm`（仅展示；非法值显示 `—`）。
+ * 章节起点 ns → `h:mm:ss.mmm`（仅展示；非法值显示 `—`）。
  *
  * 例：`0 → 0:00:00.000`、`4_500_000_000 → 0:00:04.500`。
  */
@@ -1439,6 +1536,9 @@ export function formatChapterTimestamp(startNs: number): string {
 
 /** 章节扫描摘要（标题 / 时长 / 章节数 / 单段/多段）。 */
 export function chapterScanSummary(scan: ChapterScanDto): string {
+  if (scan.timestampSource === "mkv") {
+    return tr("MKV 内嵌章节 · {0} 章 · 总时长 {1}", scan.chapters.length, formatChapterTimestamp(scan.totalDurationNs));
+  }
   const playlist =
     scan.playlistId !== null
       ? `${scan.playlistId}.mpls`
@@ -1451,6 +1551,8 @@ export function chapterScanSummary(scan: ChapterScanDto): string {
 
 /** OCR 候选来源文案（UI 徽标）。 */
 export function chapterCandidateSourceLabel(source: string | null): string {
+  if (source === "embedded") return tr("内嵌");
+  if (source === "disc_guide") return tr("盘表");
   if (source === "number_label") return tr("数字标签");
   if (source === "ocr_line") return tr("识别行");
   if (source === "fallback") return tr("兜底名");
@@ -1566,4 +1668,17 @@ export function describeChapterOcrError(message: string): string | null {
   const code = chapterErrorCode(message);
   if (code === null) return null;
   return CHAPTER_ERROR_HINTS[code] ?? null;
+}
+
+/** 部分稳定码也会在写入阶段使用；读取 MKV 时不提示用户重扫原盘或更改写入权限。 */
+export function describeChapterScanError(message: string, embedded: boolean): string | null {
+  if (embedded) {
+    switch (chapterErrorCode(message)) {
+      case "CHAPTERS_EMPTY": return tr("此 MKV 没有内嵌章节。");
+      case "CHAPTER_IO_FAILED": return tr("请确认来源仍可访问。");
+      case "CHAPTER_TIME_INVALID":
+      case "MKV_UNSUPPORTED": return tr("请选择含有效章节的 MKV，或改用原盘 MPLS。");
+    }
+  }
+  return describeChapterOcrError(message);
 }

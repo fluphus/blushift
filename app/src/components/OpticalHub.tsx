@@ -73,6 +73,7 @@ import { CdPanel } from "./CdPanel";
 import { useDiscEventsContext } from "./DiscEventsProvider";
 import { isAbsoluteMediaPath } from "../lib/mediaPaths";
 import { MediaIcon } from "./MediaStart";
+import { CaptureHintsActive } from "./ExistingCaptureHint";
 import { DiscRipPanel } from "./DiscRipPanel";
 import { useGlobalTaskMonitor } from "./GlobalTaskMonitor";
 import { usePlayerEventsContext } from "./PlayerEventsProvider";
@@ -1908,33 +1909,35 @@ export function OpticalHub({
         className="bs-fit-pane"
         hidden={!showVideoWorkspace || (slotKind === "drive" && !currentDrive)}
       >
-        <DiscRipPanel
-          onGoToDeps={onGoToDeps}
-          probe={probe}
-          probeBusy={probeBusy}
-          onRefreshProbe={onRefreshProbe}
-          playerRunning={running}
-          externalSource={videoExternalSource}
-          sourceStart={local ? {
-            title: localName || tr("打开本地文件"),
-            hint: !localName ? tr("支持视频、光盘镜像和原盘文件夹。")
-              : localFile ? "" : tr("可以直接播放，也可以选择要保存的视频。"),
-            primaryAction: showPath ? playLocal : openLocal,
-            more: <>
-              {!showPath && <button type="button" onClick={() => setEnterPath(true)}>{tr("输入路径")}</button>}
-              {!isWebUi && <button type="button" onClick={() => setSlotKind("psFiles")}>{tr("PlayStation 镜像")}</button>}
-            </>,
-          } : {
-            title: discLabel || videoDiscName(currentDisc) || tr("影碟"),
-            hint: discHint,
-            primaryAction: playDisc,
-          }}
-          onDetectedAudioCd={(detectedDrive) => {
-            setSlotKind("drive");
-            setSelectedDrive(detectedDrive);
-            chooseMode(detectedDrive, "cd");
-          }}
-        />
+        <CaptureHintsActive.Provider value={active && showVideoWorkspace && (slotKind !== "drive" || !!currentDrive)}>
+          <DiscRipPanel
+            onGoToDeps={onGoToDeps}
+            probe={probe}
+            probeBusy={probeBusy}
+            onRefreshProbe={onRefreshProbe}
+            playerRunning={running}
+            externalSource={videoExternalSource}
+            sourceStart={local ? {
+              title: localName || tr("打开本地文件"),
+              hint: !localName ? tr("支持视频、光盘镜像和原盘文件夹。")
+                : localFile ? "" : tr("可以直接播放，也可以选择要保存的视频。"),
+              primaryAction: showPath ? playLocal : openLocal,
+              more: <>
+                {!showPath && <button type="button" onClick={() => setEnterPath(true)}>{tr("输入路径")}</button>}
+                {!isWebUi && <button type="button" onClick={() => setSlotKind("psFiles")}>{tr("PlayStation 镜像")}</button>}
+              </>,
+            } : {
+              title: discLabel || videoDiscName(currentDisc) || tr("影碟"),
+              hint: discHint,
+              primaryAction: playDisc,
+            }}
+            onDetectedAudioCd={(detectedDrive) => {
+              setSlotKind("drive");
+              setSelectedDrive(detectedDrive);
+              chooseMode(detectedDrive, "cd");
+            }}
+          />
+        </CaptureHintsActive.Provider>
       </div>
 
       {/* 2. 音乐 CD 一体化工作区（每台光驱独立挂载常驻保活实例） */}
@@ -1950,8 +1953,10 @@ export function OpticalHub({
             hidden={!isCurrentCd}
             aria-hidden={!isCurrentCd}
           >
-            <CdPanel fixedDrive={cdDrive} mediaRevision={mediaRevision[cdDrive] ?? 0}
-              selfTestBusy={hardware.reports[cdDrive]?.test?.running} onGoToDeps={onGoToDeps} />
+            <CaptureHintsActive.Provider value={active && isCurrentCd}>
+              <CdPanel fixedDrive={cdDrive} mediaRevision={mediaRevision[cdDrive] ?? 0}
+                selfTestBusy={hardware.reports[cdDrive]?.test?.running} onGoToDeps={onGoToDeps} />
+            </CaptureHintsActive.Provider>
           </div>
         );
       })}

@@ -21,6 +21,7 @@
 //! Fault tolerance: unknown fields are ignored and each bad field falls back individually
 //! with a warning; one bad field never discards the whole configuration.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -85,28 +86,91 @@ impl HeadlessMode {
     }
 }
 
-/// MKV scope: `all` (every title above `minLengthSeconds`) / `main` (longest title only).
+/// MKV 抓取范围：全部 / 最长正片 / 按共享选片器推荐。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MkvScope {
+    /// 全部标题（受 `minLengthSeconds` 过滤）。
     All,
+    /// 仅最长正片标题。
     Main,
+    /// 按选片器推荐，存在歧义时等待人工选片。
+    Smart,
 }
 
 impl MkvScope {
+    /// 稳定字符串（设置文件 / IPC DTO 共用）。
     pub fn as_str(self) -> &'static str {
         match self {
             Self::All => "all",
             Self::Main => "main",
+            Self::Smart => "smart",
         }
     }
 
+    /// 解析设置/DTO 字符串（trim + 小写）。
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "all" => Some(Self::All),
             "main" => Some(Self::Main),
+            "smart" => Some(Self::Smart),
             _ => None,
         }
     }
+}
+
+/// Per-drive overrides for the insertion workflow.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum DrivePolicy {
+    #[default]
+    Inherit,
+    Observe,
+    Backup,
+    Smart,
+    Review,
+}
+
+impl DrivePolicy {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "inherit" => Some(Self::Inherit),
+            "observe" => Some(Self::Observe),
+            "backup" => Some(Self::Backup),
+            "smart" => Some(Self::Smart),
+            "review" => Some(Self::Review),
+            _ => None,
+        }
+    }
+}
+
+pub fn valid_drive_policy_key(key: &str) -> bool {
+    if let Some(hash) = key.strip_prefix("device:") {
+        return hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    }
+    let Some(id) = key.strip_prefix("slot:") else {
+        return false;
+    };
+    matches!(id.as_bytes(), [b'A'..=b'Z'])
+        || id
+            .strip_prefix("sr")
+            .is_some_and(|s| s.parse::<u8>().is_ok_and(|i| i < 36 && s == i.to_string()))
+}
+
+pub fn normalize_drive_policies(
+    policies: &mut BTreeMap<String, String>,
+) -> Result<(), &'static str> {
+    for (key, value) in policies.iter_mut() {
+        if !valid_drive_policy_key(key) {
+            return Err(
+                "drivePolicies 只接受匿名 device: 键或光驱槽位（slot:A 至 slot:Z、slot:sr0 至 slot:sr35）",
+            );
+        }
+        if DrivePolicy::parse(value).is_none() {
+            return Err("drivePolicies 只接受 inherit、observe、backup、smart 或 review");
+        }
+        *value = value.trim().to_ascii_lowercase();
+    }
+    policies.retain(|_, value| value != "inherit");
+    Ok(())
 }
 
 /// CD quality preset (`perfect` multi-pass / `master` single-pass).
@@ -236,8 +300,10 @@ pub struct HeadlessSettings {
     pub mode: String,
     /// Whether MakeMKV backup decrypts (default true; `--decrypt` before the verb).
     pub decrypt: bool,
-    /// `mkvScope`: `all` (default) / `main`.
+    /// `mkvScope`: `all` (default) / `main` / `smart`.
     pub mkv_scope: String,
+    /// Optional overrides by anonymous device key or operating-system slot.
+    pub drive_policies: BTreeMap<String, String>,
     /// Minimum MKV title length in seconds (default 120, clamped 0..=86400).
     pub min_length_seconds: u32,
     /// MakeMKV `--cache` MB (default 128, clamped 1..=4096).
@@ -305,6 +371,7 @@ impl Default for HeadlessSettings {
             mode: HeadlessMode::Backup.as_str().to_string(),
             decrypt: true,
             mkv_scope: MkvScope::All.as_str().to_string(),
+            drive_policies: BTreeMap::new(),
             min_length_seconds: DEFAULT_MIN_LENGTH_SECONDS,
             cache_mb: DEFAULT_CACHE_MB,
             eject_on_complete: true,
@@ -504,13 +571,19 @@ impl NormalizedSettings {
             }
         };
 
+        if let Err(message) = normalize_drive_policies(&mut raw.drive_policies) {
+            // Never discard an invalid "observe" rule and start an unattended job.
+            raw.drive_policies.clear();
+            raw.enabled = false;
+            warnings.push(coded(codes::HEADLESS_CONFIG_INVALID, message));
+        }
         let mkv_scope = match MkvScope::parse(&raw.mkv_scope) {
             Some(scope) => scope,
             None => {
                 warnings.push(coded(
                     codes::HEADLESS_CONFIG_INVALID,
                     format!(
-                        "mkvScope=`{}` 非法（只支持 all|main），已回退 all",
+                        "mkvScope=`{}` 非法（只支持 all|main|smart），已回退 all",
                         raw.mkv_scope
                     ),
                 ));
@@ -976,6 +1049,27 @@ mod tests {
 
     fn warnings_text(settings: &NormalizedSettings) -> String {
         settings.warnings.join("\n")
+    }
+
+    #[test]
+    fn smart_scope_and_device_policies_survive_config_validation() {
+        let mut settings = HeadlessSettings {
+            enabled: true,
+            mkv_scope: " Smart ".into(),
+            drive_policies: BTreeMap::from([
+                ("slot:sr2".into(), " Review ".into()),
+                ("slot:F".into(), "inherit".into()),
+            ]),
+            ..Default::default()
+        };
+        let normalized = settings.clone().normalize();
+        assert_eq!(normalized.mkv_scope, MkvScope::Smart);
+        assert_eq!(normalized.raw.drive_policies.len(), 1);
+        assert_eq!(normalized.raw.drive_policies["slot:sr2"], "review");
+        settings
+            .drive_policies
+            .insert("slot:sr36".into(), "observe".into());
+        assert!(!settings.normalize().enabled);
     }
 
     #[test]

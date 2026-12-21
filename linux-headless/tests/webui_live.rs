@@ -193,6 +193,20 @@ fn live_checks() {
         "headless host must report archive_list as unavailable: {caps_json}"
     );
 
+    for (command, mutating) in [
+        ("capture_history_list", false),
+        ("capture_history_check", false),
+        ("capture_history_forget", true),
+        ("capture_history_write_nfos", true),
+        ("headless_resolve_review", true),
+    ] {
+        let capability = &caps_json["data"]["commands"][command];
+        assert_eq!(capability["available"], true, "{command}");
+        assert_eq!(capability["mutating"], mutating, "{command}");
+        assert_eq!(ipc(port, "invalid", command, json!({})).status, 401);
+    }
+    check_history_and_policies(port, &token);
+
     // WebUI uses an independent, browser-bound vault. These calls never
     // contact a model provider and do not require a desktop keyring.
     for command in [
@@ -217,7 +231,9 @@ fn live_checks() {
     );
     assert_eq!(saved.status, 200);
     assert!(!String::from_utf8_lossy(&saved.body).contains(sample));
-    let reference = json_body(&saved)["data"]
+    let saved_json = json_body(&saved);
+    assert_eq!(saved_json["ok"], true, "{}", saved_json["error"]["code"]);
+    let reference = saved_json["data"]
         .as_str()
         .expect("key reference")
         .to_owned();
@@ -323,6 +339,114 @@ fn live_checks() {
 // Helpers
 // ---------------------------------------------------------------------------
 
+fn check_history_and_policies(port: u16, token: &str) {
+    let call = |command, args| json_body(&ipc(port, token, command, args));
+    let data = PathBuf::from(std::env::var_os("XDG_DATA_HOME").unwrap());
+    let root = data.join("Blushift").join("capture-history");
+    assert_eq!(call("capture_history_list", json!({}))["data"], json!([]));
+    assert!(!root.exists());
+    std::fs::create_dir_all(&root).unwrap();
+    let movie = data.join("kept.mkv");
+    std::fs::write(&movie, b"fixture").unwrap();
+    let modified = movie
+        .metadata()
+        .unwrap()
+        .modified()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let receipt = root.join("capture-bd-42.json");
+    std::fs::write(
+        &receipt,
+        json!({
+            "version":1, "jobId":"bd-42", "finishedAt":"2026-01-02T03:04:05Z",
+            "mode":"mkv", "origin":"insert", "outcome":"success", "name":"Demo",
+            "destination":data, "files":[{"path":movie,"sizeBytes":7,"modifiedMs":modified,"titleId":2}], "titleIds":[2]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let checked = call(
+        "capture_history_check",
+        json!({"query":{"kind":"job","jobId":"bd-42"}}),
+    );
+    assert_eq!(checked["data"]["available"], json!([true]));
+    assert_eq!(checked["data"]["record"]["files"][0]["titleId"], 2);
+    for (command, args) in [
+        (
+            "capture_history_check",
+            json!({"query":{"kind":"job","jobId":"bd-42","path":movie}}),
+        ),
+        ("capture_history_forget", json!({"jobId":"../kept.mkv"})),
+        ("headless_resolve_review", json!({"reviewId":"expired"})),
+        (
+            "headless_resolve_review",
+            json!({"reviewId":"expired","titleIds":[3]}),
+        ),
+    ] {
+        assert_eq!(call(command, args)["ok"], false, "{command}");
+    }
+    assert!(receipt.is_file());
+    let write = |entry| {
+        call(
+            "capture_history_write_nfos",
+            json!({"jobId":"bd-42","entries":[entry]}),
+        )
+    };
+    let episode =
+        json!({"fileIndex":0, "showTitle":"Series", "episode":17, "season":1, "title":"A & B"});
+    let mut untrusted = episode.clone();
+    untrusted["path"] = json!(movie);
+    assert_eq!(write(untrusted)["ok"], false);
+    assert!(!movie.with_extension("nfo").exists());
+    assert_eq!(write(episode.clone())["ok"], true);
+    assert_eq!(write(episode)["ok"], false);
+    let xml = std::fs::read_to_string(movie.with_extension("nfo")).unwrap();
+    assert!(xml.contains("<title>A &amp; B</title>") && xml.contains("<episode>17</episode>"));
+    assert_eq!(
+        call("capture_history_forget", json!({"jobId":"bd-42"}))["ok"],
+        true
+    );
+    assert!(!receipt.exists());
+    assert_eq!(std::fs::read(movie).unwrap(), b"fixture");
+
+    // An older client that knows only the global settings cannot clear
+    // an observe override by leaving out the new map.
+    let before = call("headless_settings_get", json!({}));
+    let revision = before["data"]["settingsRevision"].as_str().unwrap();
+    let mut settings = before["data"]["settings"].clone();
+    settings["enabled"] = json!(false);
+    settings["mkvScope"] = json!("smart");
+    settings["drivePolicies"] = json!({"slot:sr10":"observe"});
+    let saved = call(
+        "headless_settings_set",
+        json!({"settings":settings,"expectedRevision":revision}),
+    );
+    assert_eq!(saved["ok"], true, "{saved}");
+    let stale = call(
+        "headless_settings_set",
+        json!({"settings":before["data"]["settings"],"expectedRevision":revision}),
+    );
+    assert_eq!(stale["ok"], false);
+    assert!(
+        stale["error"]
+            .to_string()
+            .to_uppercase()
+            .contains("HEADLESS_SETTINGS_CONFLICT")
+    );
+    settings.as_object_mut().unwrap().remove("drivePolicies");
+    settings["mkvScope"] = json!("main");
+    let legacy = call("headless_settings_set", json!({"settings":settings}));
+    assert_eq!(legacy["ok"], true, "{legacy}");
+    let current = call("headless_settings_get", json!({}));
+    assert_eq!(current["data"]["settings"]["mkvScope"], "main");
+    assert_eq!(
+        current["data"]["settings"]["drivePolicies"]["slot:sr10"],
+        "observe"
+    );
+}
+
 fn free_loopback_port() -> u16 {
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind ephemeral loopback port");
     listener
@@ -345,15 +469,26 @@ fn read_generated_token() -> String {
     });
     settings["token"]
         .as_str()
-        .unwrap_or_else(|| panic!("WebUI settings missing token: {settings}"))
+        .expect("WebUI settings missing token")
         .to_string()
 }
 
 fn temp_root(tag: &str) -> PathBuf {
-    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("linux-headless-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).expect("create test root");
+    use std::os::unix::fs::DirBuilderExt;
+    // Cargo's target directory can be on a host mount without POSIX modes.
+    // Use the system temporary filesystem so the real vault checks still run.
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "linux-headless-{tag}-{}-{nonce}",
+        std::process::id()
+    ));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&root)
+        .expect("create test root");
     root
 }
 

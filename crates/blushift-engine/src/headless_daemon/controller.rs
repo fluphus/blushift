@@ -44,11 +44,12 @@ use crate::drive_lease::{DriveLeaseError, DriveLeaseManager, LeaseKind, LeasePol
 use crate::logging;
 use crate::runtime::EngineRuntime;
 
-use super::config::{self, CdAudioMode, CdVerifyPreset, HeadlessSettings, MkvScope};
+use super::config::{self, CdAudioMode, CdVerifyPreset, HeadlessSettings};
 use super::eject;
-use super::{
-    BeginOutcome, HeadlessDaemonState, HeadlessRunResultDto, RunKind, RunOrigin, now_iso,
-};
+use super::mkv;
+use super::policy::{DriveBinding, DrivePolicy, PolicyActions};
+use super::review::{ReviewReason, WaitingReview, stale_review};
+use super::{BeginOutcome, HeadlessDaemonState, HeadlessRunResultDto, RunKind, RunOrigin, now_iso};
 use crate::deps::env::ProbeEnv;
 
 /// 等待延迟的检查粒度（取消/退出能在一个短窗口内生效）。
@@ -87,6 +88,15 @@ pub(crate) const ONCE_WEBHOOK_WAIT: Duration =
 /// CD 自动元数据查询总预算（非阻塞、失败降级）。
 const CD_METADATA_TIMEOUT: Duration = Duration::from_secs(6);
 const PS3_SKIP_CODE: &str = "HEADLESS_PS3_GAME_DISC";
+const OBSERVE_CODE: &str = "HEADLESS_DRIVE_OBSERVE";
+const REVIEW_CODE: &str = "HEADLESS_REVIEW_REQUIRED";
+
+fn observe_reason(drive: char) -> String {
+    format!(
+        "光驱 {} 设为仅观察，跳过自动抓取",
+        format_drive_display(drive)
+    )
+}
 
 fn ps3_skip_reason(drive: char, marker: Ps3Marker) -> String {
     format!(
@@ -134,6 +144,8 @@ pub(crate) enum RunOutcome {
     Failed,
     /// 取消（用户取消 / 弹盘中止 / 应用退出）。
     Cancelled,
+    /// 启动前安全跳过（如 --once 需要人工选片）。
+    Skipped,
 }
 
 impl RunOutcome {
@@ -142,6 +154,7 @@ impl RunOutcome {
             Self::Success => "success",
             Self::Failed => "failed",
             Self::Cancelled => "cancelled",
+            Self::Skipped => "skipped",
         }
     }
 
@@ -255,15 +268,12 @@ pub(crate) fn decide_eject(
             RunKind::Backup | RunKind::Mkv => settings.eject_on_complete,
         },
         RunOutcome::Failed | RunOutcome::Cancelled => settings.eject_on_failure,
+        RunOutcome::Skipped => false,
     }
 }
 
 /// 既有 status DTO 映射为终态分类（纯函数）。
-pub(crate) fn classify_job_outcome(
-    ok: bool,
-    status: &str,
-    error_code: Option<&str>,
-) -> RunOutcome {
+pub(crate) fn classify_job_outcome(ok: bool, status: &str, error_code: Option<&str>) -> RunOutcome {
     if ok {
         return RunOutcome::Success;
     }
@@ -380,7 +390,9 @@ pub(crate) fn decide_cd_insert(
     if let Some(reason) = busy_reason {
         return CdInsertTrigger::Skip {
             code: "HEADLESS_BUSY",
-            reason: format!("光驱 {drive}: 已有活动任务或设备租约，跳过本次 CD 自动抓轨（{reason}）"),
+            reason: format!(
+                "光驱 {drive}: 已有活动任务或设备租约，跳过本次 CD 自动抓轨（{reason}）"
+            ),
         };
     }
     if settings.output_path().is_none() {
@@ -536,12 +548,28 @@ pub(crate) fn startup_scan_delay(settings: &HeadlessSettings) -> Duration {
     Duration::from_secs(u64::from(settings.start_delay_seconds))
 }
 
-/// 启动扫描单盘决策（纯函数；与插盘事件复用同一套决策）。
+#[cfg(test)]
 pub(crate) fn decide_startup_disc(
     settings: &HeadlessSettings,
     disc: &StartupDisc,
     busy_reason: Option<&str>,
 ) -> StartupDecision {
+    decide_startup_disc_for_policy(settings, disc, busy_reason, DrivePolicy::Inherit)
+}
+
+/// 启动扫描单盘决策（纯函数；与插盘事件复用同一套决策）。
+fn decide_startup_disc_for_policy(
+    settings: &HeadlessSettings,
+    disc: &StartupDisc,
+    busy_reason: Option<&str>,
+    policy: DrivePolicy,
+) -> StartupDecision {
+    if policy == DrivePolicy::Observe {
+        return StartupDecision::Skip {
+            code: OBSERVE_CODE,
+            reason: observe_reason(disc.drive),
+        };
+    }
     if let Some(marker) = disc.ps3 {
         return StartupDecision::Skip {
             code: PS3_SKIP_CODE,
@@ -574,7 +602,7 @@ pub(crate) fn decide_startup_disc(
         ) {
             InsertTrigger::Proceed { .. } => {
                 return StartupDecision::Proceed {
-                    run: RunKind::from_headless(settings.mode()),
+                    run: policy.video_run(settings),
                     options: None,
                 };
             }
@@ -720,8 +748,8 @@ pub(crate) fn backup_destination_name(
     disc_kind: DiscKind,
     timestamp_iso: &str,
 ) -> String {
-    let label =
-        sanitize_backup_label(disc_label).unwrap_or_else(|| backup_fallback_label(disc_kind).to_string());
+    let label = sanitize_backup_label(disc_label)
+        .unwrap_or_else(|| backup_fallback_label(disc_kind).to_string());
     format!("{label}_{}", backup_timestamp_token(timestamp_iso))
 }
 
@@ -896,9 +924,8 @@ fn move_path(src: &Path, dst: &Path) -> Result<(PathBuf, bool), String> {
         return Err(format!("源路径不存在：{}", src.display()));
     }
     if let Some(parent) = dst.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| {
-            format!("创建目标父目录失败（{}）：{error}", parent.display())
-        })?;
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("创建目标父目录失败（{}）：{error}", parent.display()))?;
     }
     let destination_occupied = || {
         path_occupied(dst)
@@ -911,10 +938,7 @@ fn move_path(src: &Path, dst: &Path) -> Result<(PathBuf, bool), String> {
         Ok(()) => Ok((dst.to_path_buf(), false)),
         Err(rename_error) => {
             if destination_occupied()? {
-                return Err(format!(
-                    "目标已存在（{}）：{rename_error}",
-                    dst.display()
-                ));
+                return Err(format!("目标已存在（{}）：{rename_error}", dst.display()));
             }
             copy_path(src, dst)
                 .map_err(|error| format!("复制 staging 失败（{}）：{error}", src.display()))?;
@@ -923,7 +947,8 @@ fn move_path(src: &Path, dst: &Path) -> Result<(PathBuf, bool), String> {
             } else {
                 std::fs::remove_file(src)
             };
-            removed.map_err(|error| format!("复制完成但删除源失败（{}）：{error}", src.display()))?;
+            removed
+                .map_err(|error| format!("复制完成但删除源失败（{}）：{error}", src.display()))?;
             Ok((dst.to_path_buf(), true))
         }
     }
@@ -949,10 +974,18 @@ fn quarantine_staging(output: &Path, staging: &Path) -> Result<Option<PathBuf>, 
     let metadata = match std::fs::symlink_metadata(staging) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("无法检查 staging（{}）：{error}", staging.display())),
+        Err(error) => {
+            return Err(format!(
+                "无法检查 staging（{}）：{error}",
+                staging.display()
+            ));
+        }
     };
     if !metadata.is_dir() {
-        return Err(format!("staging 路径已被其它文件占用（{}）", staging.display()));
+        return Err(format!(
+            "staging 路径已被其它文件占用（{}）",
+            staging.display()
+        ));
     }
     let empty = std::fs::read_dir(staging)
         .map_err(|error| format!("无法读取 staging（{}）：{error}", staging.display()))?
@@ -1254,11 +1287,11 @@ fn describe_gb(bytes: u64) -> String {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// MakeMKV 的 all 不接受排除列表。有明确假标题时，按探测时的编号逐条抓取。
-/// 返回 None 表示可以走一次 all。不能以空编号列表代表「没有符合条件的标题」。
-fn select_all_eligible_titles(
+/// 返回计划编号与是否可直接走一次 all。不能以空编号列表代表「没有符合条件的标题」。
+pub(super) fn select_all_eligible_titles(
     titles: &[(u32, Option<u32>, bool)],
     minimum: u32,
-) -> Result<(Option<Vec<u32>>, u32), String> {
+) -> Result<(Vec<u32>, bool), String> {
     // 显式编号会关闭 MakeMKV 的最短时长过滤，必须先在这里完成同等检查。
     let explicit = titles.iter().any(|(_, _, fake)| *fake);
     let eligible: Vec<_> = titles
@@ -1271,8 +1304,7 @@ fn select_all_eligible_titles(
     if eligible.is_empty() {
         return Err("[HEADLESS_NO_ELIGIBLE_TITLE] 没有符合时长要求且未标记为疑似假轨的视频".into());
     }
-    let count = eligible.len() as u32;
-    Ok((explicit.then_some(eligible), count))
+    Ok((eligible, !explicit))
 }
 
 /// `mkvScope=main` 选择：最长、未被标记为假标题、且时长 ≥ `min_length_seconds` 的标题；
@@ -1354,8 +1386,7 @@ fn metadata_from_report(
             .as_ref()
             .filter(|barcode| barcode.chars().all(|ch| ch.is_ascii_digit()))
             .cloned(),
-        musicbrainz_album_id: (candidate.source
-            == crate::cd::online::MetadataSource::MusicBrainz)
+        musicbrainz_album_id: (candidate.source == crate::cd::online::MetadataSource::MusicBrainz)
             .then(|| candidate.id.clone()),
         metadata_source: Some(CdMetadataSourceLogDto {
             source: source_id.to_string(),
@@ -1370,7 +1401,7 @@ fn metadata_from_report(
 /// 读取 TOC → MusicBrainz DiscID 查询（6s 预算，`fetchCover=false`）。
 ///
 /// **绝不阻断抓轨**：设备租约/读 TOC/联网任何一步失败只记录并返回 `None`。
-fn try_cd_metadata(drive: char) -> Option<CdRipMetadataDto> {
+fn try_cd_metadata(drive: char, cancelled: &dyn Fn() -> bool) -> Option<CdRipMetadataDto> {
     use crate::cd::online::{HttpGate, MetadataLookupOptions, OnlineClient, OnlineConfig};
 
     static CLIENT: LazyLock<OnlineClient> = LazyLock::new(|| {
@@ -1382,20 +1413,17 @@ fn try_cd_metadata(drive: char) -> Option<CdRipMetadataDto> {
         })
     });
 
-    let lease = match DriveLeaseManager::global().acquire(
-        drive,
-        LeaseKind::Probe,
-        LeasePolicy::reject(),
-    ) {
-        Ok(lease) => lease,
-        Err(error) => {
-            logging::record_debug(
-                "headless",
-                format!("CD 元数据：光驱 {drive}: 忙，跳过 DiscID 查询（{error}）"),
-            );
-            return None;
-        }
-    };
+    let lease =
+        match DriveLeaseManager::global().acquire(drive, LeaseKind::Probe, LeasePolicy::reject()) {
+            Ok(lease) => lease,
+            Err(error) => {
+                logging::record_debug(
+                    "headless",
+                    format!("CD 元数据：光驱 {drive}: 忙，跳过 DiscID 查询（{error}）"),
+                );
+                return None;
+            }
+        };
     lease.set_note("Headless CD 自动元数据：只读 TOC 读取（不抓轨/不弹仓）");
     let readout = read_standard_toc_with_fallback(drive);
     drop(lease);
@@ -1429,11 +1457,10 @@ fn try_cd_metadata(drive: char) -> Option<CdRipMetadataDto> {
         include_itunes: false,
         ..MetadataLookupOptions::default()
     };
-    let never_cancelled = || false;
     let deadline = Instant::now()
         .checked_add(CD_METADATA_TIMEOUT)
         .unwrap_or_else(Instant::now);
-    let gate = HttpGate::new(&never_cancelled, Some(deadline));
+    let gate = HttpGate::new(cancelled, Some(deadline));
     let report = CLIENT.lookup_metadata(&toc, &options, &gate);
     match metadata_from_report(&report, expected_tracks) {
         Some(metadata) => {
@@ -1586,6 +1613,10 @@ pub(crate) struct RunPlan {
     pub(crate) disc_kind: DiscKind,
     /// 任务种类。
     pub(crate) run: RunKind,
+    /// 调度时的实际策略，只有设备匹配或人工选片才需记录匿名身份。
+    pub(super) binding: DriveBinding,
+    /// MKV 抓取实际编号，人工确认的请求必须再核对光盘布局。
+    pub(super) selection: Option<mkv::Selection>,
     /// 输出根（CD 会拼 `<root>/CD/<日期>`；视频最终目录在根下）。
     pub(crate) output_root: PathBuf,
     /// staging（准备后写入）。
@@ -1604,6 +1635,12 @@ pub(crate) struct RunPlan {
     pub(crate) timestamp_iso: String,
 }
 
+impl RunPlan {
+    fn review_deadline(&self) -> Option<Instant> {
+        self.selection.as_ref().and_then(|choice| choice.expires_at)
+    }
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 运行时：插盘触发
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1618,6 +1655,9 @@ fn busy_reason(state: &HeadlessDaemonState, drive: char) -> Option<String> {
     }
     if state.is_drive_queued(drive) {
         return Some("该光驱已有排队中的 Headless 自动任务".to_string());
+    }
+    if state.has_review(drive) {
+        return Some("该光驱已有等待人工选片的任务".to_string());
     }
     lease_owner_reason(drive)
 }
@@ -1649,6 +1689,7 @@ fn record_ps3_skip(state: &HeadlessDaemonState, drive: char, reason: &str) {
 pub(crate) fn on_disc_inserted(runtime: &Arc<EngineRuntime>, event: &DiscChangeEvent) {
     let state = &runtime.headless;
     let state_handle = state.clone();
+    invalidate_media(runtime, event.drive);
     state_handle.record_inserted(
         event.drive,
         event.disc_kind.unwrap_or(DiscKind::Unknown),
@@ -1660,39 +1701,6 @@ pub(crate) fn on_disc_inserted(runtime: &Arc<EngineRuntime>, event: &DiscChangeE
         state_handle.mark_unresolved_insert(event.drive);
     } else {
         state_handle.clear_unresolved_insert(event.drive);
-    }
-
-    // 只取消同一光驱的等待/排队；其它光驱的任务保持不动。
-    if state_handle.cancel_pending_for_drive(event.drive) {
-        logging::record_info(
-            "headless",
-            format!(
-                "光驱 {}: 有新插入事件：已放弃本光驱等待中的自动开始（尚未启动任何任务）",
-                event.drive
-            ),
-        );
-        state_handle.record_event(
-            "info",
-            "waiting",
-            format!(
-                "光驱 {}: 新的插入事件取代了等待中的自动任务",
-                event.drive
-            ),
-            Some(event.drive),
-            None,
-        );
-    }
-    if state_handle.remove_queued_for_drive(event.drive) {
-        state_handle.record_event(
-            "info",
-            "queued",
-            format!(
-                "光驱 {}: 新的插入事件移除了该光驱旧的排队任务",
-                event.drive
-            ),
-            Some(event.drive),
-            None,
-        );
     }
 
     let loaded = config::load_settings(&ProbeEnv::from_process());
@@ -1717,6 +1725,16 @@ fn dispatch_insert_event(
     inspect_ps3: impl FnOnce(char) -> Option<Ps3Marker>,
 ) {
     let busy = busy_reason(state_handle, event.drive);
+    let binding =
+        if busy.is_none() && settings.enabled && (settings.video_enabled || settings.cd_enabled) {
+            DriveBinding::resolve(settings, event.drive)
+        } else {
+            DriveBinding::default()
+        };
+    if binding.policy == DrivePolicy::Observe {
+        state_handle.record_skip(OBSERVE_CODE, observe_reason(event.drive), event.drive);
+        return;
+    }
 
     // watcher 的数据盘事件没有识别详情。复核 PS3 标记后才进入 CD 候选判断。
     if event.disc_kind == Some(DiscKind::Data)
@@ -1751,6 +1769,8 @@ fn dispatch_insert_event(
                     drive: event.drive,
                     disc_kind: DiscKind::AudioCd,
                     run: RunKind::Cd,
+                    binding,
+                    selection: None,
                     output_root: settings.output_path().unwrap_or_default(),
                     staging: None,
                     reservation: None,
@@ -1791,7 +1811,9 @@ fn dispatch_insert_event(
                 generation,
                 drive: event.drive,
                 disc_kind: event.disc_kind.unwrap_or(DiscKind::Unknown),
-                run: RunKind::from_headless(settings.mode()),
+                run: binding.policy.video_run(settings),
+                binding,
+                selection: None,
                 output_root: settings.output_path().unwrap_or_default(),
                 staging: None,
                 reservation: None,
@@ -1862,8 +1884,8 @@ fn recheck_audio_cd_on_insert(
     }
     // 复核期间弹盘/换盘/Updated 已改写记录 → 不再按旧事件处理。
     let still_current = state
-        .last_insert()
-        .is_some_and(|last| last.drive == drive && last.at == at);
+        .insert_for_drive(drive)
+        .is_some_and(|last| last.at == at);
     if !still_current {
         logging::record_debug(
             "headless",
@@ -1905,12 +1927,20 @@ fn recheck_audio_cd_on_insert(
                 logging::record_info("headless", format!("CD 自动抓轨跳过：{reason}（{code}）"));
             }
             CdInsertTrigger::Proceed { delay, options } => {
+                // TOC 读取可能耗时。复核新设置，避免绕过刚启用的 observe。
+                let binding = DriveBinding::resolve(&fresh.settings, drive);
+                if binding.policy == DrivePolicy::Observe {
+                    state.record_skip(OBSERVE_CODE, observe_reason(drive), drive);
+                    return;
+                }
                 let generation = state.allocate_generation();
                 let plan = RunPlan {
                     generation,
                     drive,
                     disc_kind: DiscKind::AudioCd,
                     run: RunKind::Cd,
+                    binding,
+                    selection: None,
                     output_root: fresh.settings.output_path().unwrap_or_default(),
                     staging: None,
                     reservation: None,
@@ -2008,12 +2038,7 @@ pub(crate) fn on_disc_updated(runtime: &Arc<EngineRuntime>, event: &DiscChangeEv
     let state = &runtime.headless;
     let state_handle = state.clone();
     if kind.is_video_disc() || kind == DiscKind::AudioCd {
-        state_handle.record_inserted(
-            event.drive,
-            kind,
-            event.label.clone(),
-            event.at.clone(),
-        );
+        state_handle.record_inserted(event.drive, kind, event.label.clone(), event.at.clone());
     }
     if !state_handle.take_unresolved_insert(event.drive) {
         return;
@@ -2054,83 +2079,36 @@ pub(crate) fn on_disc_updated(runtime: &Arc<EngineRuntime>, event: &DiscChangeEv
     );
 }
 
-/// watcher `Ejected` 回调：只清理该光驱的插盘记录/未识别标记/等待/排队/活动任务。
-pub(crate) fn on_disc_ejected(runtime: &Arc<EngineRuntime>, event: &DiscChangeEvent) {
+/// 同一临界区内作废旧盘等待、排队、选片和启动中的世代。后台取消命令在锁外执行。
+fn invalidate_media(runtime: &Arc<EngineRuntime>, drive: char) {
     let state = &runtime.headless;
-    let state_handle = state.clone();
-    let drive = event.drive;
-    let label = format_drive_display(drive);
-    state_handle.clear_last_insert_for_drive(drive);
-    state_handle.clear_unresolved_insert(drive);
+    let cancelled = state.cancel_matching(Some(drive), true);
+    if cancelled.pending + cancelled.queued + cancelled.reviews > 0 || !cancelled.actives.is_empty()
+    {
+        state.record_event(
+            "info",
+            "cancelling",
+            format!(
+                "光驱 {} 的介质已变更，取消原光盘的任务和待选片请求",
+                format_drive_display(drive)
+            ),
+            Some(drive),
+            None,
+        );
+    }
+    for active in cancelled.actives {
+        if let Some(id) = active.job_id.as_deref() {
+            // watcher 或后端可能已先中止该任务。这里只取消精确的旧 job id。
+            let _ = cancel_backend(runtime, active.mode, id);
+        }
+    }
+}
 
-    let mut cleaned = false;
-    if state_handle.cancel_pending_for_drive(drive) {
-        cleaned = true;
-        state_handle.record_event(
-            "warn",
-            "cancelling",
-            format!("光驱 {label} 已弹盘，取消等待中的自动开始（尚未启动任何任务）"),
-            Some(drive),
-            None,
-        );
-        logging::record_info(
-            "headless",
-            format!("光驱 {label} 已弹盘，Headless 等待中的自动开始已取消"),
-        );
-    }
-    if state_handle.remove_queued_for_drive(drive) {
-        cleaned = true;
-        state_handle.record_event(
-            "warn",
-            "cancelling",
-            format!("光驱 {label} 已弹盘，取消该光驱排队中的任务"),
-            Some(drive),
-            None,
-        );
-    }
-    let Some(active) = state_handle.active_info_for_drive(drive) else {
-        if !cleaned {
-            logging::record_debug(
-                "headless",
-                format!("光驱 {label} 已弹盘，该光驱没有 Headless 等待/排队/活动任务"),
-            );
-        }
-        return;
-    };
-    match active.job_id.as_deref() {
-        Some(job_id) => match cancel_backend(runtime, active.mode, job_id) {
-            Ok(()) => {
-                state_handle.mark_cancel_requested(active.generation);
-                state_handle.record_event(
-                    "warn",
-                    "cancelling",
-                    format!("光驱 {label} 已弹盘，已请求取消 Headless 自动任务 {job_id}"),
-                    Some(drive),
-                    Some(job_id),
-                );
-            }
-            Err(error) => {
-                // 后端 commands 的弹盘中止可能已经先触发取消；这里失败不是新错误。
-                logging::record_debug(
-                    "headless",
-                    format!(
-                        "光驱 {label} 弹盘时 Headless 取消请求未生效（可能已由后端中止），{error}"
-                    ),
-                );
-            }
-        },
-        None => {
-            // 启动中（还没有 jobId）：标记取消，启动完成后监视线程会立即请求抓取任务取消。
-            state_handle.mark_cancel_requested(active.generation);
-            state_handle.record_event(
-                "warn",
-                "cancelling",
-                format!("光驱 {label} 已弹盘，启动中的 Headless 任务已标记取消"),
-                Some(drive),
-                None,
-            );
-        }
-    }
+/// watcher 弹盘/移除只清理当前光驱。
+pub(crate) fn on_disc_ejected(runtime: &Arc<EngineRuntime>, event: &DiscChangeEvent) {
+    invalidate_media(runtime, event.drive);
+    runtime.headless.clear_last_insert_for_drive(event.drive);
+    runtime.headless.clear_unresolved_insert(event.drive);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2290,7 +2268,9 @@ fn scan_existing_discs(
         mode,
         drives,
         classify_startup_drive,
-        |disc, run, options| schedule_scanned_disc(runtime, settings, mode, disc, run, options),
+        |disc, run, options, binding| {
+            schedule_scanned_disc(runtime, settings, mode, disc, run, options, binding)
+        },
     ))
 }
 
@@ -2312,7 +2292,7 @@ fn scan_existing_drives(
     mode: ScanMode,
     drives: Vec<char>,
     mut classify: impl FnMut(char) -> Result<StartupDisc, DriveLeaseError>,
-    mut schedule: impl FnMut(&StartupDisc, RunKind, Option<CdRunOptions>) -> bool,
+    mut schedule: impl FnMut(&StartupDisc, RunKind, Option<CdRunOptions>, DriveBinding) -> bool,
 ) -> ScanReport {
     let mut report = ScanReport::default();
     for drive in drives {
@@ -2328,13 +2308,29 @@ fn scan_existing_drives(
                 .into(),
             decision: StartupDecision::Skip { code, reason },
         };
-        let mut entry = if let Some(reason) = busy_reason(state, drive) {
+        let busy = busy_reason(state, drive);
+        let binding = if busy.is_none()
+            && settings.enabled
+            && (settings.video_enabled || settings.cd_enabled)
+        {
+            DriveBinding::resolve(settings, drive)
+        } else {
+            DriveBinding::default()
+        };
+        let mut entry = if let Some(reason) = busy {
             uninspected("HEADLESS_BUSY", reason)
+        } else if binding.policy == DrivePolicy::Observe {
+            uninspected(OBSERVE_CODE, observe_reason(drive))
         } else {
             match classify(drive) {
                 Ok(disc) => {
                     let busy = busy_reason(state, drive);
-                    let decision = decide_startup_disc(settings, &disc, busy.as_deref());
+                    let decision = decide_startup_disc_for_policy(
+                        settings,
+                        &disc,
+                        busy.as_deref(),
+                        binding.policy,
+                    );
                     ScannedDrive { disc, decision }
                 }
                 Err(error) => {
@@ -2348,7 +2344,23 @@ fn scan_existing_drives(
                 }
             }
         };
-        if mode != ScanMode::Preview {
+        if mode == ScanMode::Preview {
+            // 预演不运行 MakeMKV，但逐盘确认策略已知不可能在 --once 自动执行。
+            if binding.policy == DrivePolicy::Review
+                && matches!(
+                    entry.decision,
+                    StartupDecision::Proceed {
+                        run: RunKind::Mkv,
+                        ..
+                    }
+                )
+            {
+                entry.decision = StartupDecision::Skip {
+                    code: REVIEW_CODE,
+                    reason: once_review_message(ReviewReason::Manual),
+                };
+            }
+        } else {
             if let StartupDecision::Proceed { run, options } = entry.decision {
                 // 识别期间可取消扫描，释放 Probe 租约后仍需检查。
                 if !scan_allows(state, mode, Some(drive)) {
@@ -2356,7 +2368,7 @@ fn scan_existing_drives(
                         code: "HEADLESS_CANCELLED",
                         reason: "扫描已取消，未登记任务".to_string(),
                     };
-                } else if schedule(&entry.disc, run, options) {
+                } else if schedule(&entry.disc, run, options, binding) {
                     report.scheduled += 1;
                 } else {
                     entry.decision = StartupDecision::Skip {
@@ -2388,6 +2400,7 @@ fn schedule_scanned_disc(
     disc: &StartupDisc,
     run: RunKind,
     cd: Option<CdRunOptions>,
+    binding: DriveBinding,
 ) -> bool {
     let state = &runtime.headless;
     let startup_generation = match mode {
@@ -2399,6 +2412,8 @@ fn schedule_scanned_disc(
         drive: disc.drive,
         disc_kind: disc.kind,
         run,
+        binding,
+        selection: None,
         output_root: settings.output_path().unwrap_or_default(),
         staging: None,
         reservation: None,
@@ -2543,7 +2558,7 @@ fn spawn_auto_worker(
             let plan_for_run = worker_plan.clone();
             match worker_state.begin_active_or_enqueue(worker_plan, settings) {
                 BeginOutcome::Started => {
-                    run_plan(
+                    let _ = run_plan(
                         &runtime,
                         &worker_state,
                         &worker_settings,
@@ -2571,7 +2586,7 @@ fn spawn_auto_worker(
 }
 
 /// 从 FIFO 队列补位并启动任务（活动任务结束/失败后由 `finish_active` 调用）。
-fn dispatch_queued_runs(
+pub(super) fn dispatch_queued_runs(
     runtime: &Arc<EngineRuntime>,
     state: &HeadlessDaemonState,
     settings: &HeadlessSettings,
@@ -2617,7 +2632,7 @@ fn dispatch_queued_runs(
         let spawn = std::thread::Builder::new()
             .name(format!("blushift-headless-queued-{}", plan.drive))
             .spawn(move || {
-                run_plan(
+                let _ = run_plan(
                     &thread_runtime,
                     &thread_state,
                     &thread_settings,
@@ -2658,39 +2673,229 @@ fn wait_for_delay(state: &HeadlessDaemonState, generation: u64, delay: Duration)
     }
 }
 
-/// 启动一次运行：准备 staging → 磁盘预检 → 调用既有阻塞实现 → 起监视线程。
-///
-/// 任何准备/启动失败都走统一终态（隔离 staging、按策略弹仓、可选 Webhook）。
+fn all_video_kinds_allowed(settings: &HeadlessSettings) -> bool {
+    [DiscKind::BluRay, DiscKind::UhdBluRay, DiscKind::Dvd]
+        .into_iter()
+        .all(|kind| config::disc_kind_allowed(settings, kind))
+}
+
+/// 只用当前权限判断旧计划是否仍可执行。显式 run_now 保留手动试运行的既有语义。
+pub(super) fn check_permissions(
+    settings: &HeadlessSettings,
+    plan: &RunPlan,
+    once: bool,
+) -> Result<(), String> {
+    if plan.origin != RunOrigin::Manual {
+        if !settings.enabled {
+            return Err("[HEADLESS_DISABLED] 已关闭自动抓取".into());
+        }
+        if plan.origin == RunOrigin::Startup && !once && !settings.process_existing_on_launch {
+            return Err("[HEADLESS_AUTO_OFF] 已关闭启动扫描".into());
+        }
+        if plan.binding.policy == DrivePolicy::Observe {
+            return Err(format!("[{OBSERVE_CODE}] {}", observe_reason(plan.drive)));
+        }
+        if plan.run == RunKind::Cd {
+            if !settings.cd_enabled || (!settings.cd_whole_image && !settings.cd_split_tracks) {
+                return Err("[HEADLESS_CD_AUTO_OFF] CD 自动抓轨已关闭或没有输出格式".into());
+            }
+        } else if !settings.video_enabled {
+            return Err("[HEADLESS_AUTO_OFF] 视频盘自动抓取已关闭".into());
+        }
+    }
+    if plan.run != RunKind::Cd {
+        let allowed = config::disc_kind_allowed(settings, plan.disc_kind)
+            || (plan.disc_kind == DiscKind::Unknown
+                && plan.origin == RunOrigin::Manual
+                && all_video_kinds_allowed(settings));
+        if !allowed {
+            return Err("[HEADLESS_KIND_NOT_ALLOWED] 该视频盘类型未获允许".into());
+        }
+        if plan.binding.policy.video_run(settings) != plan.run {
+            return Err("[HEADLESS_POLICY_CHANGED] 视频处理方式已变更，请重新启动任务".into());
+        }
+    }
+    if settings.output_path().as_deref() != Some(plan.output_root.as_path()) {
+        return Err("[HEADLESS_OUTPUT_CHANGED] 输出目录已变更，请重新启动任务".into());
+    }
+    Ok(())
+}
+
+fn check_live_plan(
+    state: &HeadlessDaemonState,
+    settings: &HeadlessSettings,
+    plan: &RunPlan,
+) -> Result<(), String> {
+    if stopping(state) || !state.can_start(plan) {
+        return Err("[HEADLESS_CANCELLED] 任务在启动前已被取消".into());
+    }
+    let once = state.is_once();
+    let loaded;
+    let current = if once {
+        settings
+    } else {
+        loaded = config::read_settings(&ProbeEnv::from_process());
+        &loaded.settings
+    };
+    check_permissions(current, plan, once)?;
+    // 等待补位或读盘期间，范围、时长门槛可能已改变。旧的自动选择不能越过新规则；
+    // 已明确确认的标题则始终以用户选择为准。
+    let deadline = plan.review_deadline();
+    if plan.run == RunKind::Mkv
+        && deadline.is_none()
+        && (settings.min_length_seconds != current.min_length_seconds
+            || plan.binding.policy.scope(settings) != plan.binding.policy.scope(current))
+    {
+        return Err("[HEADLESS_POLICY_CHANGED] MKV 选片设置已变更，请重新探测光盘".into());
+    }
+    if deadline.is_some_and(|end| Instant::now() >= end) {
+        return Err(stale_review());
+    }
+    if !plan.binding.matches(current, plan.drive, plan.run) {
+        return Err(if deadline.is_some() {
+            stale_review()
+        } else {
+            "[HEADLESS_POLICY_CHANGED] 设备或光驱策略已变更，跳过原任务".into()
+        });
+    }
+    // 身份读取可能等待设备响应。等待期间经过有效期的票据不得继续启动。
+    if deadline.is_some_and(|end| Instant::now() >= end) {
+        return Err(stale_review());
+    }
+    if stopping(state) || !state.can_start(plan) {
+        return Err("[HEADLESS_CANCELLED] 光盘已变更或任务已取消".into());
+    }
+    Ok(())
+}
+
+/// 真实启动前的安全跳过不执行失败弹仓、Webhook 或历史写入。
+fn skip_before_start(
+    runtime: &Arc<EngineRuntime>,
+    state: &HeadlessDaemonState,
+    settings: &HeadlessSettings,
+    plan: &RunPlan,
+    message: String,
+) -> Result<(), String> {
+    // 网络目录的预占也可能阻塞到票据过期。只清理由我们创建且仍为空的暂存目录。
+    if let Some(reservation) = &plan.reservation {
+        if plan.run != RunKind::Backup
+            && let Some(staging) = &plan.staging
+        {
+            remove_dir_if_empty(staging);
+        }
+        reservation.release();
+    }
+    let outcome = if stopping(state) || !state.can_start(plan) {
+        RunOutcome::Cancelled
+    } else {
+        RunOutcome::Skipped
+    };
+    let result = run_result(plan, None, outcome, message.clone(), None, false, None);
+    if state.finish_active(plan.generation, result, None) {
+        dispatch_queued_runs(runtime, state, settings);
+    }
+    Err(message)
+}
+
+fn once_review_message(reason: ReviewReason) -> String {
+    format!(
+        "[{REVIEW_CODE}] {}，--once 已跳过此盘。请在抓取页手动选片，或使用常驻服务确认",
+        reason.description()
+    )
+}
+
+fn probe_mkv(
+    runtime: &Arc<EngineRuntime>,
+    state: &HeadlessDaemonState,
+    settings: &HeadlessSettings,
+    plan: &mut RunPlan,
+) -> Result<Option<(ReviewReason, crate::makemkv::DiscTitlesDto)>, String> {
+    let titles = crate::commands::headless_probe_disc_titles_blocking(
+        runtime,
+        plan.drive,
+        settings.cache_mb,
+    )
+    .map_err(|error| format!("[HEADLESS_MKV_PROBE_FAILED] 无法读取标题列表：{error}"))?;
+    if stopping(state) || !state.can_start(plan) {
+        return Err("[HEADLESS_CANCELLED] 标题探测期间光盘已变更或任务已取消".into());
+    }
+    if titles.cached
+        || titles.kill_unconfirmed
+        || titles.drive.as_deref().and_then(parse_headless_drive) != Some(plan.drive)
+    {
+        return Err(stale_review());
+    }
+    match mkv::decide(
+        settings,
+        plan.binding.policy,
+        &titles,
+        plan.selection.as_ref(),
+        crate::capture_history::saved_job_id,
+    )? {
+        mkv::Decision::Start(selection) => {
+            plan.selection = Some(selection);
+            Ok(None)
+        }
+        mkv::Decision::Review(reason) => Ok(Some((reason, titles))),
+    }
+}
+
+/// 选片前后都不保留设备租约。确认后的执行在真正占槽时重新探测，即使曾在 FIFO 排队。
+pub(super) fn resolve_review(
+    runtime: &Arc<EngineRuntime>,
+    review_id: &str,
+    title_ids: Option<Vec<u32>>,
+) -> Result<(), String> {
+    let state = &runtime.headless;
+    let Some(ids) = title_ids else {
+        return state.dismiss_review(review_id);
+    };
+    if stopping(state) {
+        return Err(stale_review());
+    }
+    let waiting = state.find_review(review_id)?;
+    let selection = waiting.selection(ids)?;
+    let settings = config::read_settings(&ProbeEnv::from_process()).settings;
+    check_permissions(&settings, &waiting.plan, false)?;
+    if let Some(reason) = lease_owner_reason(waiting.plan.drive) {
+        return Err(format!("[HEADLESS_DRIVE_BUSY] {reason}"));
+    }
+    if stopping(state) {
+        return Err(stale_review());
+    }
+    // 票据作废与入队原子完成。设备核验、强制重探测由队列工作线程完成，IPC 不等待读盘。
+    state.take_review(&waiting, selection, &settings)?;
+    dispatch_queued_runs(runtime, state, &settings);
+    Ok(())
+}
+
+/// 启动前先判断权限与选片。只有确定要抓取的任务才创建 staging。
 fn run_plan(
     runtime: &Arc<EngineRuntime>,
     state: &HeadlessDaemonState,
     settings: &HeadlessSettings,
     mut plan: RunPlan,
     inspect_ps3: impl FnOnce(char) -> Option<Ps3Marker>,
-) {
+) -> Result<(), String> {
     let started = Instant::now();
     plan.timestamp_iso = now_iso();
 
-    // 0) 启动前取消/退出闸门：排队/等待期间被取消的任务绝不拉起外部工具。
-    if stopping(state) || state.cancel_requested(plan.generation) {
-        let message = "任务在启动前已被取消（弹盘/用户请求/应用退出）；未启动外部工具".to_string();
-        finish_terminal(
+    if stopping(state) || !state.can_start(&plan) {
+        return skip_before_start(
             runtime,
             state,
             settings,
             &plan,
-            None,
-            TerminalInfo::new(RunOutcome::Cancelled, message),
-            started,
+            "[HEADLESS_CANCELLED] 已在启动前取消".into(),
         );
-        return;
     }
 
     // 1) 输出根/磁盘预检（不创建任何 staging）。
     if plan.output_root.as_os_str().is_empty() {
-        let message = "[HEADLESS_OUTPUT_MISSING] 真实模式需要先设置输出目录（高级页 → Headless 自动抓取 \
+        let message =
+            "[HEADLESS_OUTPUT_MISSING] 真实模式需要先设置输出目录（高级页 → Headless 自动抓取 \
                        → 「选择目录」→ 保存）"
-            .to_string();
+                .to_string();
         finish_terminal(
             runtime,
             state,
@@ -2700,7 +2905,7 @@ fn run_plan(
             TerminalInfo::new(RunOutcome::Failed, message),
             started,
         );
-        return;
+        return Ok(());
     }
     // 等待或排队时卷可能刚挂载。确认 PS3 后直接释放任务槽位。
     if plan.run != RunKind::Cd
@@ -2720,7 +2925,67 @@ fn run_plan(
             record_ps3_skip(state, plan.drive, &reason);
             dispatch_queued_runs(runtime, state, settings);
         }
-        return;
+        return Ok(());
+    }
+    if let Err(message) = check_live_plan(state, settings, &plan) {
+        return skip_before_start(runtime, state, settings, &plan, message);
+    }
+    if plan.run == RunKind::Mkv {
+        // 指定逐盘确认时，单轮无需调用 MakeMKV 也能给出明确的跳过原因。
+        if state.is_once() && plan.binding.policy == DrivePolicy::Review {
+            return skip_before_start(
+                runtime,
+                state,
+                settings,
+                &plan,
+                once_review_message(ReviewReason::Manual),
+            );
+        }
+        let confirmed = plan.selection.is_some();
+        let probed = probe_mkv(runtime, state, settings, &mut plan);
+        // 标题探测可持续数分钟。期间可能关闭全局开关、切换设备、取消或换盘。
+        if let Err(message) = check_live_plan(state, settings, &plan) {
+            return skip_before_start(runtime, state, settings, &plan, message);
+        }
+        match probed {
+            Ok(Some((reason, titles))) => {
+                if state.is_once() {
+                    return skip_before_start(
+                        runtime,
+                        state,
+                        settings,
+                        &plan,
+                        once_review_message(reason),
+                    );
+                }
+                plan.binding
+                    .device_key
+                    .get_or_insert_with(|| crate::commands::drive_policy_key(plan.drive));
+                let parked = WaitingReview::new(plan.clone(), reason, titles)
+                    .and_then(|waiting| state.park_review(waiting));
+                if let Err(message) = parked {
+                    return skip_before_start(runtime, state, settings, &plan, message);
+                }
+                dispatch_queued_runs(runtime, state, settings);
+                return Ok(());
+            }
+            Ok(None) => {}
+            Err(error) if confirmed || error.starts_with("[HEADLESS_REVIEW_STALE]") => {
+                return skip_before_start(runtime, state, settings, &plan, error);
+            }
+            Err(error) => {
+                finish_terminal(
+                    runtime,
+                    state,
+                    settings,
+                    &plan,
+                    None,
+                    TerminalInfo::new(RunOutcome::Failed, error),
+                    started,
+                );
+                return Ok(());
+            }
+        }
     }
     if let Err(message) = check_disk_space(settings, &plan) {
         logging::record_error("headless", message.clone());
@@ -2733,8 +2998,19 @@ fn run_plan(
             TerminalInfo::new(RunOutcome::Failed, message),
             started,
         );
-        return;
+        return Ok(());
     }
+
+    // CD 查元数据也会等待设备和网络。查询期间若已取消、换盘或禁用，不创建 staging。
+    let cd_metadata = if plan.run == RunKind::Cd && settings.cd_auto_metadata {
+        let metadata = try_cd_metadata(plan.drive, &|| stopping(state) || !state.can_start(&plan));
+        if let Err(message) = check_live_plan(state, settings, &plan) {
+            return skip_before_start(runtime, state, settings, &plan, message);
+        }
+        metadata
+    } else {
+        None
+    };
 
     // 2) staging 准备。
     match prepare_staging(&mut plan) {
@@ -2749,7 +3025,7 @@ fn run_plan(
                 TerminalInfo::new(RunOutcome::Failed, error),
                 started,
             );
-            return;
+            return Ok(());
         }
     }
     if let Some(destination) = plan
@@ -2768,8 +3044,13 @@ fn run_plan(
         );
     }
 
-    // 3) 真实启动。
-    if stopping(state) || state.cancel_requested(plan.generation) {
+    // 3) 真实启动。人工授权有时限，在输出目录预占后再次核对，避免慢速存储延长有效期。
+    if plan.review_deadline().is_some()
+        && let Err(message) = check_live_plan(state, settings, &plan)
+    {
+        return skip_before_start(runtime, state, settings, &plan, message);
+    }
+    if stopping(state) || !state.can_start(&plan) {
         finish_terminal(
             runtime,
             state,
@@ -2779,12 +3060,13 @@ fn run_plan(
             TerminalInfo::new(RunOutcome::Cancelled, "任务已在启动抓取前取消".to_string()),
             started,
         );
-        return;
+        return Ok(());
     }
+    crate::capture_history::mark_automatic(plan.staging.as_deref());
     let started_job = match plan.run {
         RunKind::Backup => start_backup(runtime, settings, &plan),
         RunKind::Mkv => start_mkv(runtime, settings, &plan),
-        RunKind::Cd => start_cd(runtime, settings, &plan),
+        RunKind::Cd => start_cd(runtime, &plan, cd_metadata),
     };
     match started_job {
         Ok(job_id) => {
@@ -2837,15 +3119,12 @@ fn run_plan(
             );
         }
     }
+    Ok(())
 }
 
 /// 启动前磁盘空间预检（失败 `[HEADLESS_DISK_SPACE_LOW]`；无法读取时 fail-open）。
 fn check_disk_space(settings: &HeadlessSettings, plan: &RunPlan) -> Result<(), String> {
-    let required = required_free_bytes(
-        plan.disc_kind,
-        plan.run,
-        settings.min_free_space_gb,
-    );
+    let required = required_free_bytes(plan.disc_kind, plan.run, settings.min_free_space_gb);
     let available = available_space_bytes(&plan.output_root);
     if !disk_space_ok(available, required) {
         return Err(format!(
@@ -2900,7 +3179,7 @@ fn start_backup(
     Ok(started.job_id)
 }
 
-/// 复用既有 MKV 抓取命令的阻塞实现；启动前探测标题表做 ScreenPass/mkvScope 决策。
+/// 选片已在创建 staging 前完成。显式编号绝不能回退为 all。
 fn start_mkv(
     runtime: &Arc<EngineRuntime>,
     settings: &HeadlessSettings,
@@ -2909,65 +3188,25 @@ fn start_mkv(
     let staging = plan
         .staging
         .as_ref()
-        .ok_or_else(|| "[HEADLESS_INTERNAL] MKV 缺少 staging 路径（内部错误）".to_string())?;
-    let titles = crate::commands::headless_probe_disc_titles_blocking(
-        runtime,
-        plan.drive,
-        settings.cache_mb,
-    )
-    .map_err(|error| {
-        format!(
-            "[HEADLESS_MKV_PROBE_FAILED] 无法读取标题列表（ScreenPass/mkvScope 判断需要）：{error}"
-        )
-    })?;
-    if let Some(clustered) = titles.similar_long_titles {
-        return Err(format!(
-            "[HEADLESS_SCREENPASS_DETECTED] 有 {clustered} 个长视频时长接近，已暂停自动抓取，请预览后手动选片"
-        ));
-    }
-    let (title_ids, all, minlength, all_title_count) = match settings.mkv_scope() {
-        MkvScope::Main => {
-            let tuples: Vec<(u32, u64, bool)> = titles
-                .titles
-                .iter()
-                .map(|title| {
-                    (
-                        title.id,
-                        u64::from(title.duration_seconds.unwrap_or(0)),
-                        title.suspected_fake,
-                    )
-                })
-                .collect();
-            let Some(title_id) = select_main_feature_title(&tuples, settings.min_length_seconds)
-            else {
-                return Err(
-                    "[HEADLESS_NO_ELIGIBLE_TITLE] 未找到满足最短时长且未被标记为假标题的正片标题"
-                        .to_string(),
-                );
-            };
-            (Some(vec![title_id]), Some(false), Some(0), Some(1))
-        }
-        MkvScope::All => {
-            let entries: Vec<_> = titles
-                .titles
-                .iter()
-                .map(|title| (title.id, title.duration_seconds, title.suspected_fake))
-                .collect();
-            let (ids, count) = select_all_eligible_titles(&entries, settings.min_length_seconds)?;
-            // info 使用 --minlength=0，显式编号必须沿用同一过滤条件。
-            let all = ids.is_none();
-            let minimum = if all { settings.min_length_seconds } else { 0 };
-            (ids, Some(all), Some(minimum), Some(count))
-        }
-    };
+        .ok_or_else(|| "[HEADLESS_INTERNAL] MKV 缺少 staging 路径".to_string())?;
+    let choice = plan
+        .selection
+        .as_ref()
+        .filter(|selection| !selection.ids.is_empty())
+        .ok_or_else(|| "[HEADLESS_NO_ELIGIBLE_TITLE] 必须先确认要抓取的标题".to_string())?;
     let request = BdRipRequestDto {
         drive: Some(format_drive_id(plan.drive)),
-        title_ids,
-        all,
+        expected_layout_key: Some(choice.layout_key.clone()),
+        title_ids: (!choice.all).then(|| choice.ids.clone()),
+        all: Some(choice.all),
         output_dir: staging.display().to_string(),
-        minlength,
+        minlength: Some(if choice.all {
+            settings.min_length_seconds
+        } else {
+            0
+        }),
         cache_mb: Some(settings.cache_mb),
-        all_title_count,
+        all_title_count: Some(choice.ids.len() as u32),
         ..BdRipRequestDto::default()
     };
     let started = crate::commands::makemkv_rip_start_blocking(runtime, request)?;
@@ -2977,16 +3216,15 @@ fn start_mkv(
 /// 复用既有 CD 抓轨命令的阻塞实现；staging 作为输出根，成功后由 headless 转正。
 fn start_cd(
     runtime: &Arc<EngineRuntime>,
-    settings: &HeadlessSettings,
     plan: &RunPlan,
+    metadata: Option<CdRipMetadataDto>,
 ) -> Result<String, String> {
     let cd = plan
         .cd
         .ok_or_else(|| "[HEADLESS_INTERNAL] CD 自动抓轨缺少运行参数（内部错误）".to_string())?;
-    let staging = plan
-        .staging
-        .as_ref()
-        .ok_or_else(|| "[HEADLESS_INTERNAL] CD 自动抓轨缺少 staging 路径（内部错误）".to_string())?;
+    let staging = plan.staging.as_ref().ok_or_else(|| {
+        "[HEADLESS_INTERNAL] CD 自动抓轨缺少 staging 路径（内部错误）".to_string()
+    })?;
     let preset: CdVerifyPreset = config::cd_verify_preset(cd.audio_mode);
     logging::record_info(
         "headless",
@@ -2996,11 +3234,6 @@ fn start_cd(
             cd.audio_mode.label_zh()
         ),
     );
-    let metadata = if settings.cd_auto_metadata {
-        try_cd_metadata(plan.drive)
-    } else {
-        None
-    };
     let request = CdRipRequestDto {
         drive: format_drive_id(plan.drive),
         output_dir: staging.display().to_string(),
@@ -3273,9 +3506,10 @@ fn finish_terminal(
         .cd
         .map(|cd| cd.eject_on_complete)
         .unwrap_or(settings.cd_eject_on_complete);
-    let eject_allowed =
-        !info.keep_staging && decide_eject(settings, plan.run, outcome, cd_eject_on_complete);
-    if eject_allowed && !stopping(state) {
+    let eject_allowed = !info.keep_staging
+        && !(job_id.is_none() && outcome == RunOutcome::Cancelled)
+        && decide_eject(settings, plan.run, outcome, cd_eject_on_complete);
+    if eject_allowed && !stopping(state) && state.can_eject(plan) {
         let lease_kind = match plan.run {
             RunKind::Backup => LeaseKind::Backup,
             RunKind::Mkv => LeaseKind::BdRip,
@@ -3286,8 +3520,8 @@ fn finish_terminal(
             .map_err(|error| error.to_string())
             .and_then(|lease| {
                 lease.set_note("Headless 任务完成后弹仓");
-                if stopping(state) {
-                    return Err("已收到退出请求，取消弹仓".to_string());
+                if stopping(state) || !state.can_eject(plan) {
+                    return Err("光盘已变更或应用正在退出，取消弹仓".to_string());
                 }
                 eject::eject_drive(plan.drive)
             });
@@ -3339,6 +3573,16 @@ fn finish_terminal(
     );
     if let Some(reservation) = &plan.reservation {
         reservation.release();
+    }
+    // 单轮观察到 finish_active 后即可退出，必须在此之前将暂存路径替换为最终路径。
+    if job_id.is_some() {
+        let selection = plan.selection.as_ref();
+        crate::capture_history::record_finalized_capture(
+            &result,
+            selection.map(|choice| choice.layout_key.as_str()),
+            selection.map_or(&[], |choice| choice.ids.as_slice()),
+            plan.staging.as_deref(),
+        );
     }
     let (completion, receipt) = if state.is_once() && !settings.webhook_url.trim().is_empty() {
         let (completion, receipt) = mpsc::channel();
@@ -3613,7 +3857,10 @@ fn resolve_manual_target(
     let (drive, kind) = if let Some(raw) = requested {
         let drive = parse_headless_drive(raw)
             .ok_or_else(|| format!("[HEADLESS_INVALID_DRIVE] 光驱标识无效：{raw:?}"))?;
-        (drive, state.last_insert_kind(drive).unwrap_or(DiscKind::Unknown))
+        (
+            drive,
+            state.last_insert_kind(drive).unwrap_or(DiscKind::Unknown),
+        )
     } else {
         let last = state.last_insert().ok_or_else(|| {
             "[HEADLESS_NO_DISC] 尚未记录到已插入的光盘：请先放入 BD/DVD/UHD 视频盘或 Audio CD，\
@@ -3672,7 +3919,8 @@ pub(crate) fn run_now(
     let state_handle = state.clone();
     let loaded = config::load_settings(&ProbeEnv::from_process());
     let settings = loaded.settings;
-    let (drive, disc_kind) = resolve_manual_target(&state_handle, drive, probe_mounted_ps3_marker)?;
+    let (drive, mut disc_kind) =
+        resolve_manual_target(&state_handle, drive, probe_mounted_ps3_marker)?;
     let label = format_drive_display(drive);
     if let Some(reason) = lease_owner_reason(drive) {
         return Err(format!(
@@ -3686,6 +3934,26 @@ pub(crate) fn run_now(
              「选择目录」→ 保存）"
                 .to_string(),
         );
+    }
+    let binding = DriveBinding::resolve(&settings, drive);
+    if disc_kind == DiscKind::Unknown
+        && (binding.policy != DrivePolicy::Inherit || !all_video_kinds_allowed(&settings))
+    {
+        // 只有无法从事件确定类型且需要按盘种限制时，才增加一次只读识别。
+        let disc = classify_startup_drive(drive).map_err(|error| error.to_string())?;
+        if let Some(marker) = disc.ps3 {
+            return Err(format!(
+                "[{PS3_SKIP_CODE}] {}",
+                ps3_skip_reason(drive, marker)
+            ));
+        }
+        if !disc.kind.is_video_disc() && disc.kind != DiscKind::AudioCd {
+            return Err("[HEADLESS_UNKNOWN_KIND] 无法确认光盘类型，请在识别完成后重试".into());
+        }
+        disc_kind = disc.kind;
+    }
+    if disc_kind.is_video_disc() && !config::disc_kind_allowed(&settings, disc_kind) {
+        return Err("[HEADLESS_KIND_NOT_ALLOWED] 该视频盘类型未获允许".into());
     }
     if disc_kind == DiscKind::AudioCd && !settings.cd_whole_image && !settings.cd_split_tracks {
         return Err(
@@ -3706,17 +3974,18 @@ pub(crate) fn run_now(
             }),
         )
     } else {
-        (RunKind::from_headless(settings.mode()), None)
+        (binding.policy.video_run(&settings), None)
     };
     let disc_label = state_handle
-        .last_insert()
-        .filter(|last| last.drive == drive)
+        .insert_for_drive(drive)
         .and_then(|last| last.label);
     let plan = RunPlan {
         generation,
         drive,
         disc_kind,
         run,
+        binding,
+        selection: None,
         output_root: output_dir,
         staging: None,
         reservation: None,
@@ -3748,7 +4017,7 @@ pub(crate) fn run_now(
         &settings,
         plan,
         probe_mounted_ps3_marker,
-    );
+    )?;
     Ok(super::status_for_runtime(runtime))
 }
 
@@ -3774,6 +4043,7 @@ fn cancel_work(runtime: &Arc<EngineRuntime>, target: Option<char>) -> Result<(),
     if !cancelled.startup_scan
         && cancelled.pending == 0
         && cancelled.queued == 0
+        && cancelled.reviews == 0
         && cancelled.actives.is_empty()
     {
         return Err(match target {
@@ -3798,10 +4068,10 @@ fn cancel_work(runtime: &Arc<EngineRuntime>, target: Option<char>) -> Result<(),
         state.record_event("info", "cancelling", message.clone(), target, None);
         logging::record_info("headless", message);
     }
-    if cancelled.pending > 0 || cancelled.queued > 0 {
+    if cancelled.pending > 0 || cancelled.queued > 0 || cancelled.reviews > 0 {
         let message = format!(
-            "已取消 Headless 等待/排队任务（等待 {}，排队 {}）",
-            cancelled.pending, cancelled.queued
+            "已取消 Headless 任务（等待 {}，排队 {}，待选片 {}）",
+            cancelled.pending, cancelled.queued, cancelled.reviews
         );
         state.record_event("info", "cancelling", message.clone(), target, None);
         logging::record_info("headless", message);
@@ -3817,10 +4087,7 @@ fn cancel_work(runtime: &Arc<EngineRuntime>, target: Option<char>) -> Result<(),
                         Some(active.drive),
                         Some(job_id),
                     );
-                    logging::record_info(
-                        "headless",
-                        format!("已请求取消 Headless 任务 {job_id}"),
-                    );
+                    logging::record_info("headless", format!("已请求取消 Headless 任务 {job_id}"));
                 }
                 Err(error) => {
                     // 任务可能刚好结束；状态已在锁内标记取消。
@@ -3857,15 +4124,11 @@ pub(crate) fn cancel_backend(
     job_id: &str,
 ) -> Result<(), String> {
     match run {
-        RunKind::Backup => {
-            crate::commands::makemkv_backup_cancel(runtime, job_id.to_string())
-        }
+        RunKind::Backup => crate::commands::makemkv_backup_cancel(runtime, job_id.to_string()),
         RunKind::Mkv => {
             crate::commands::makemkv_rip_cancel(runtime, Some(job_id.to_string()), None)
         }
-        RunKind::Cd => {
-            crate::commands::cd_rip_cancel(runtime, Some(job_id.to_string()), None)
-        }
+        RunKind::Cd => crate::commands::cd_rip_cancel(runtime, Some(job_id.to_string()), None),
     }
 }
 
@@ -3882,11 +4145,15 @@ fn display_output(path: &Path) -> String {
 // ─────────────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
+#[path = "review_tests.rs"]
+mod review_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::headless_daemon::test_support::TempDir;
 
-    fn auto_settings() -> HeadlessSettings {
+    pub(super) fn auto_settings() -> HeadlessSettings {
         let mut settings = HeadlessSettings::default();
         settings.enabled = true;
         settings.output_dir = std::env::temp_dir().display().to_string();
@@ -3913,12 +4180,14 @@ mod tests {
         }
     }
 
-    fn test_plan(drive: char, run: RunKind, generation: u64) -> RunPlan {
+    pub(super) fn test_plan(drive: char, run: RunKind, generation: u64) -> RunPlan {
         RunPlan {
             generation,
             drive,
             disc_kind: DiscKind::BluRay,
             run,
+            binding: DriveBinding::default(),
+            selection: None,
             output_root: std::env::temp_dir(),
             staging: None,
             reservation: None,
@@ -3994,13 +4263,7 @@ mod tests {
     #[test]
     fn insert_decision_only_triggers_on_inserted() {
         for kind in [DiscChangeKind::Ejected, DiscChangeKind::Updated] {
-            let trigger = decide_insert(
-                &auto_settings(),
-                kind,
-                Some(DiscKind::BluRay),
-                'F',
-                None,
-            );
+            let trigger = decide_insert(&auto_settings(), kind, Some(DiscKind::BluRay), 'F', None);
             assert_eq!(skip_code(&trigger), "HEADLESS_NOT_INSERTED");
         }
     }
@@ -4120,23 +4383,17 @@ mod tests {
     fn cd_insert_decision_never_touches_non_audio_or_non_insert_events() {
         let settings = cd_settings();
         for kind in [DiscChangeKind::Ejected, DiscChangeKind::Updated] {
-            let trigger = decide_cd_insert(
-                &settings,
-                kind,
-                Some(DiscKind::AudioCd),
-                'F',
-                None,
-            );
+            let trigger = decide_cd_insert(&settings, kind, Some(DiscKind::AudioCd), 'F', None);
             assert_eq!(cd_skip_code(&trigger), "HEADLESS_CD_NOT_INSERTED");
         }
-        for kind in [DiscKind::BluRay, DiscKind::UhdBluRay, DiscKind::Dvd, DiscKind::Data] {
-            let trigger = decide_cd_insert(
-                &settings,
-                DiscChangeKind::Inserted,
-                Some(kind),
-                'F',
-                None,
-            );
+        for kind in [
+            DiscKind::BluRay,
+            DiscKind::UhdBluRay,
+            DiscKind::Dvd,
+            DiscKind::Data,
+        ] {
+            let trigger =
+                decide_cd_insert(&settings, DiscChangeKind::Inserted, Some(kind), 'F', None);
             assert_eq!(cd_skip_code(&trigger), "HEADLESS_CD_NOT_AUDIO");
         }
     }
@@ -4214,10 +4471,7 @@ mod tests {
             classify_job_outcome(false, "failed", Some("MAKEMKV_STALLED")),
             RunOutcome::Failed
         );
-        assert_eq!(
-            classify_cd_outcome(true, None, None),
-            RunOutcome::Success
-        );
+        assert_eq!(classify_cd_outcome(true, None, None), RunOutcome::Success);
         assert_eq!(
             classify_cd_outcome(false, Some("CD_CANCELLED"), None),
             RunOutcome::Cancelled
@@ -4337,7 +4591,10 @@ mod tests {
             );
             drop(reservation);
         }
-        assert_eq!(std::fs::read_dir(incoming_root(&output)).unwrap().count(), 0);
+        assert_eq!(
+            std::fs::read_dir(incoming_root(&output)).unwrap().count(),
+            0
+        );
     }
 
     #[test]
@@ -4617,16 +4874,19 @@ mod tests {
         ];
         assert_eq!(
             select_all_eligible_titles(&titles, 120),
-            Ok((Some(vec![3]), 1))
+            Ok((vec![3], false))
         );
-        assert_eq!(select_all_eligible_titles(&titles[1..], 120), Ok((None, 1)));
+        assert_eq!(
+            select_all_eligible_titles(&titles[1..], 120),
+            Ok((vec![3], true))
+        );
         assert!(select_all_eligible_titles(&titles[..1], 0).is_err());
         assert!(select_all_eligible_titles(&titles, 5000).is_err());
         let unknown = [(1, Some(900), true), (2, None, false)];
         assert!(select_all_eligible_titles(&unknown, 120).is_err());
         assert_eq!(
             select_all_eligible_titles(&unknown, 0),
-            Ok((Some(vec![2]), 1))
+            Ok((vec![2], false))
         );
     }
 
@@ -4637,10 +4897,7 @@ mod tests {
         };
         let nineteen = vec![3000u64; 19];
         assert_eq!(detect_screenpass_obfuscation(&nineteen), None);
-        assert_eq!(
-            detect_screenpass_obfuscation(&vec![3000u64; 20]),
-            Some(20)
-        );
+        assert_eq!(detect_screenpass_obfuscation(&vec![3000u64; 20]), Some(20));
         let mut split = vec![3000u64; 10];
         split.extend(vec![9000u64; 10]);
         assert_eq!(detect_screenpass_obfuscation(&split), None);
@@ -4769,17 +5026,19 @@ mod tests {
         assert_eq!(snapshot.queued_drives[0].drive, "G");
         assert!(state.is_drive_queued('G'));
 
-        assert_eq!(
-            state.dequeue_ready(1).len(),
-            0,
-            "活动槽位已满时不得补位"
-        );
+        assert_eq!(state.dequeue_ready(1).len(), 0, "活动槽位已满时不得补位");
         assert!(state.remove_active_for_test('F'));
         let ready = state.dequeue_ready(1);
         assert_eq!(ready.len(), 1);
         assert_eq!(ready[0].plan.drive, 'G');
         assert!(!state.is_drive_queued('G'));
-        assert!(state.snapshot().active_runs.iter().any(|run| run.drive == "G"));
+        assert!(
+            state
+                .snapshot()
+                .active_runs
+                .iter()
+                .any(|run| run.drive == "G")
+        );
     }
 
     #[test]
@@ -5078,10 +5337,7 @@ mod tests {
         assert!(startup_scan_disabled_reason(&settings).is_some());
         settings.enabled = true;
         assert_eq!(startup_scan_disabled_reason(&settings), None);
-        assert_eq!(
-            startup_scan_delay(&settings),
-            Duration::from_secs(8)
-        );
+        assert_eq!(startup_scan_delay(&settings), Duration::from_secs(8));
     }
 
     #[test]
@@ -5166,7 +5422,7 @@ mod tests {
                 cancel_work(&runtime, None).unwrap();
                 Ok(DiscInfo::new(drive, DiscKind::BluRay).into())
             },
-            |_, _, _| panic!("已取消的扫描不应登记任务"),
+            |_, _, _, _| panic!("已取消的扫描不应登记任务"),
         );
         assert_eq!(probes, ['F']);
         assert_eq!(result.drives.len(), 1);
@@ -5250,7 +5506,11 @@ mod tests {
         let leases = DriveLeaseManager::new();
         let state = HeadlessDaemonState::default();
         let (startup, _) = state.begin_startup_scan(Duration::ZERO).unwrap();
-        for mode in [ScanMode::Preview, ScanMode::Once, ScanMode::Startup(startup)] {
+        for mode in [
+            ScanMode::Preview,
+            ScanMode::Once,
+            ScanMode::Startup(startup),
+        ] {
             let report = scan_existing_drives(
                 &state,
                 &auto_settings(),
@@ -5267,7 +5527,7 @@ mod tests {
                         |_| panic!("已确认的游戏盘无需复核 TOC"),
                     )
                 },
-                |_, _, _| panic!("游戏盘不应登记抓取任务"),
+                |_, _, _, _| panic!("游戏盘不应登记抓取任务"),
             );
             assert_eq!(report.scheduled, 0);
             assert!(matches!(
@@ -5323,7 +5583,7 @@ mod tests {
                         },
                     )
                 },
-                |disc, run, cd| {
+                |disc, run, cd, _| {
                     assert!(leases.owner(disc.drive).is_none());
                     assert!(cd.is_some());
                     scheduled.push((disc.drive, run));
@@ -5463,7 +5723,7 @@ mod tests {
             BeginOutcome::Queued
         );
 
-        run_plan(&runtime, state, &settings, active, |_| None);
+        run_plan(&runtime, state, &settings, active, |_| None).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let progress = state.once_progress(false);
@@ -5471,7 +5731,8 @@ mod tests {
                 assert_eq!(progress.started, 0);
                 assert_eq!(progress.results.len(), 2);
                 assert!(progress.results.iter().all(|result| {
-                    result.outcome == "failed" && result.message.contains("[HEADLESS_OUTPUT_MISSING]")
+                    result.outcome == "failed"
+                        && result.message.contains("[HEADLESS_OUTPUT_MISSING]")
                 }));
                 break;
             }
@@ -5500,7 +5761,8 @@ mod tests {
 
         run_plan(&runtime, state, &settings, plan, |_| {
             Some(Ps3Marker::DiscSfb)
-        });
+        })
+        .unwrap();
         let result = state.snapshot().last_result.unwrap();
         assert_eq!(result.outcome, "cancelled");
         assert!(result.message.contains("PS3_DISC.SFB"));

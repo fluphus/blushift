@@ -174,6 +174,8 @@ pub(super) fn run(
                     outcome.stdout = pretty_json(&envelope);
                 } else if let Some(output) = result["output"].as_str() {
                     outcome.stderr.push_str(&format!("输出路径 {output}\n"));
+                } else if let Some(job) = result["duplicateJobId"].as_str() {
+                    outcome.stderr.push_str(&format!("抓取记录 {job}\n"));
                 }
             }
             outcome
@@ -359,7 +361,8 @@ fn start_work(
             check()?;
             let selection = request.selection.expect("rip selection was validated");
             let available_ids: Vec<_> = titles.titles.iter().map(|title| title.id).collect();
-            let (title_ids, all_title_count) = validate_titles(selection, &available_ids)?;
+            let (title_ids, all_title_count) =
+                validate_titles(selection, &available_ids, Some(&titles))?;
             let output = request.output.expect("rip output was validated");
             // Title discovery can take minutes. Recheck just before handing off the target.
             validate_destination(Path::new(&output), command)?;
@@ -367,6 +370,7 @@ fn start_work(
             let started = commands::makemkv_rip_start(
                 runtime,
                 BdRipRequestDto {
+                    expected_layout_key: Some(titles.guide.layout_key),
                     drive: Some(drive),
                     all: Some(all_title_count.is_some()),
                     all_title_count,
@@ -408,6 +412,7 @@ fn start_work(
 fn validate_titles(
     selection: Selection,
     available_ids: &[u32],
+    disc: Option<&DiscTitlesDto>,
 ) -> Result<(Option<Vec<u32>>, Option<u32>), Failure> {
     if available_ids.is_empty() {
         return Err(Failure::new(
@@ -417,6 +422,44 @@ fn validate_titles(
         ));
     }
     match selection {
+        Selection::Smart => {
+            let manual = || {
+                Failure::new(
+                    "DISC_SELECTION_REQUIRED",
+                    EXIT_SOURCE,
+                    "无法安全地自动选片。请用 disc titles 核对后指定 --title ID。",
+                )
+            };
+            let disc = disc.ok_or_else(manual)?;
+            let guide = &disc.guide;
+            let ids = &guide.recommended_ids;
+            if disc.salvaged
+                || disc
+                    .disc
+                    .titles_count
+                    .is_some_and(|n| n as usize != disc.titles.len())
+                || disc.similar_long_titles.is_some()
+                || guide.needs_review
+                || ids.is_empty()
+                || ids.len() > super::MAX_TITLE_IDS
+                || ids
+                    .iter()
+                    .any(|id| !disc.titles.iter().any(|t| t.id == *id && !t.suspected_fake))
+            {
+                return Err(manual());
+            }
+            if let Some(job) = crate::capture_history::saved_job_id(&guide.layout_key, "mkv", ids) {
+                return Err(Failure {
+                    result: Some(json!({ "duplicateJobId": job })),
+                    ..Failure::new(
+                        "DISC_ALREADY_SAVED",
+                        EXIT_SOURCE,
+                        "相同标题已有输出。请用 history 查看记录，或指定 --title ID 再次保存。",
+                    )
+                });
+            }
+            Ok((Some(ids.clone()), None))
+        }
         Selection::All => {
             let count = u32::try_from(available_ids.len()).unwrap_or(u32::MAX);
             Ok((None, Some(count)))
@@ -467,12 +510,39 @@ fn titles_report(drive: String, disc: DiscTitlesDto) -> Report {
     use std::fmt::Write as _;
 
     let mut human = format!("{drive} {} 个标题\n", disc.titles.len());
+    if let Some(label) = disc.guide.display_name() {
+        let _ = writeln!(human, "{label}");
+    }
+    if disc.guide.needs_review || disc.salvaged {
+        human.push_str("需手动核对标题\n");
+    }
+    if !disc.guide.recommended_ids.is_empty() {
+        let _ = writeln!(human, "建议编号 {:?}", disc.guide.recommended_ids);
+    }
     let titles: Vec<_> = disc
         .titles
         .iter()
         .map(|title| {
-            let name = title.name.as_deref().unwrap_or("");
-            let _ = writeln!(human, "  {}  {}  {name}", title.id, title.duration_label);
+            let item = disc.guide.matches.iter().find(|m| m.title_id == title.id);
+            let episode = item
+                .and_then(|m| {
+                    let mut number = format!("S{:02}E{:02}", m.season?, m.episode?);
+                    if let Some(end) = m.end_episode {
+                        let _ = write!(number, "-E{end:02}");
+                    }
+                    Some(format!("{number} "))
+                })
+                .unwrap_or_default();
+            let name = item
+                .map(|m| m.name.as_str())
+                .filter(|s| !s.is_empty())
+                .or(title.name.as_deref())
+                .unwrap_or("");
+            let _ = writeln!(
+                human,
+                "  {}  {}  {episode}{name}",
+                title.id, title.duration_label
+            );
             json!({
                 "id": title.id,
                 "name": title.name,
@@ -480,6 +550,7 @@ fn titles_report(drive: String, disc: DiscTitlesDto) -> Report {
                 "size_bytes": title.size_bytes,
                 "chapters": title.chapters,
                 "source_mpls": title.source_mpls,
+                "segment_map": title.segment_map,
                 "suspected_fake": title.suspected_fake,
             })
         })
@@ -489,6 +560,7 @@ fn titles_report(drive: String, disc: DiscTitlesDto) -> Report {
             "drive": drive,
             "disc": { "name": disc.disc.name, "media_kind": disc.disc.media_kind },
             "titles": titles,
+            "guide": disc.guide,
             "elapsed_ms": disc.elapsed_ms,
             "salvaged": disc.salvaged,
         }),
@@ -617,21 +689,21 @@ mod tests {
     #[test]
     fn rip_selection_must_match_the_fresh_title_list() {
         assert_eq!(
-            validate_titles(Selection::Titles(vec![9, 0]), &[0, 4, 9]).unwrap(),
+            validate_titles(Selection::Titles(vec![9, 0]), &[0, 4, 9], None).unwrap(),
             (Some(vec![9, 0]), None),
         );
         assert_eq!(
-            validate_titles(Selection::All, &[0, 4, 9]).unwrap(),
+            validate_titles(Selection::All, &[0, 4, 9], None).unwrap(),
             (None, Some(3)),
         );
         assert_eq!(
-            validate_titles(Selection::Titles(vec![1]), &[0, 4, 9])
+            validate_titles(Selection::Titles(vec![1]), &[0, 4, 9], None)
                 .unwrap_err()
                 .code,
             "DISC_TITLE_NOT_FOUND",
         );
         assert_eq!(
-            validate_titles(Selection::All, &[]).unwrap_err().code,
+            validate_titles(Selection::All, &[], None).unwrap_err().code,
             "DISC_NO_TITLES",
         );
     }

@@ -1,3 +1,4 @@
+import { notifyCaptureHistoryChanged } from "../hooks/useCaptureHistoryRevision";
 import { tr } from "../i18n/text.ts";
 import { uiLanguage } from "../i18n/locale.ts";
 import {
@@ -376,7 +377,10 @@ export function GlobalTaskMonitorProvider({ children }: { children: ReactNode })
     if (terminal || event.phase === "starting") {
       void syncStatus(makemkvRipStatus, applyBdStatus);
     }
-    if (terminal) void refreshLeases();
+    if (terminal) {
+      notifyCaptureHistoryChanged();
+      void refreshLeases();
+    }
   });
 
   useCdProgress((event) => {
@@ -390,7 +394,10 @@ export function GlobalTaskMonitorProvider({ children }: { children: ReactNode })
     if (terminal || event.phase === "probing") {
       void syncStatus(cdJobStatus, applyCdStatus);
     }
-    if (terminal) void refreshLeases();
+    if (terminal) {
+      notifyCaptureHistoryChanged();
+      void refreshLeases();
+    }
   });
 
   useMakemkvBackupProgress((event) => {
@@ -404,7 +411,10 @@ export function GlobalTaskMonitorProvider({ children }: { children: ReactNode })
     if (terminal || backupActive?.jobId !== event.jobId) {
       void syncStatus(makemkvBackupStatus, applyBackupStatus);
     }
-    if (terminal) void refreshLeases();
+    if (terminal) {
+      notifyCaptureHistoryChanged();
+      void refreshLeases();
+    }
   });
 
   useDiscProbeProgress((event) => {

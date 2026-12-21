@@ -26,6 +26,7 @@
 // 逐项 allow 会淹没有用信息，暂时保留模块级 allow。**M1 接线完成后应收敛为逐项 allow 或移除。**
 #![allow(dead_code)]
 
+pub mod bdmt;
 pub mod classify;
 pub mod drives;
 pub mod fs_backend;

@@ -219,7 +219,7 @@ fn dispatch(
         "probe" => command_probe(&args[1..], context),
         "rip" | "export" => command_rip(&args[1..], context, export_runner),
         "chapter" => command_chapter(&args[1..], context, stdin),
-        "split" => command_split(&args[1..], context, stdin),
+        "split" => command_split(&args[1..], context, stdin, |_| {}),
         "config" => command_config(&args[1..], context, stdin, str::trim, validate_core_config),
         "schema" => command_schema(&args[1..], context),
         "tools" => command_tools(&args[1..], context),
@@ -1152,8 +1152,10 @@ fn command_chapter(args: &[String], context: &CliContext, stdin: Option<&str>) -
         );
     };
     match subcommand.as_str() {
-        "scan" => chapter_scan(&args[1..]),
-        "apply" => chapter_apply_command(&args[1..], context, stdin),
+        "scan" => chapter_scan(&args[1..], scan_chapters, ""),
+        "apply" => chapter_apply_command(&args[1..], context, stdin, |path, chapters, env| {
+            chapter_apply::apply_chapters(path, chapters, env, &SystemCommandRunner)
+        }),
         "--help" | "-h" | "help" => CliOutcome::ok(
             "用法：\n  chapter scan --source <PATH|file:...|iso:...> [--mpls ID] [--json]\n  \
              chapter apply --mkv PATH --chapters <JSON_PATH|-> [--mkvpropedit PATH] [--dry-run] [--json]\n",
@@ -1194,7 +1196,30 @@ pub fn scan_chapters(source: &str, mpls_id: Option<&str>) -> Result<ChapterScanD
     mpls::scan_playlist_with_iso(source, mpls_id, provider_ref).map(scan_dto_from_result)
 }
 
-fn chapter_scan(args: &[String]) -> CliOutcome {
+/// The full engine can supply an additional reader without duplicating CLI
+/// argument parsing, output formatting, or the structured error envelope.
+pub fn chapter_scan_with(
+    args: &[String],
+    program: &str,
+    scan: impl FnOnce(&str, Option<&str>) -> Result<ChapterScanDto, String>,
+    extra_help: &str,
+) -> CliOutcome {
+    let json_mode = args
+        .iter()
+        .any(|arg| arg == "--json" || arg.starts_with("--json="));
+    finalize_json(
+        chapter_scan(args, scan, extra_help),
+        json_mode,
+        program,
+        "chapter scan",
+    )
+}
+
+fn chapter_scan(
+    args: &[String],
+    scan: impl FnOnce(&str, Option<&str>) -> Result<ChapterScanDto, String>,
+    extra_help: &str,
+) -> CliOutcome {
     let parsed = match parse_options(
         args,
         &["source", "mpls"],
@@ -1208,7 +1233,7 @@ fn chapter_scan(args: &[String]) -> CliOutcome {
         return CliOutcome::ok(format!(
             "{CHAPTER_SCAN_USAGE}\n\
              --source 接受 BDMV/PLAYLIST 目录、盘根（如 `G:\\`）或 ISO 镜像。\n\
-             省略 --mpls 时自动选择最长标题。\n{CHAPTER_SCAN_PATH_HELP}\n"
+             省略 --mpls 时自动选择最长标题。\n{CHAPTER_SCAN_PATH_HELP}\n{extra_help}"
         ));
     }
     if let Err(outcome) = no_positionals(&parsed, CHAPTER_SCAN_USAGE) {
@@ -1218,7 +1243,7 @@ fn chapter_scan(args: &[String]) -> CliOutcome {
         Ok(value) => value,
         Err(outcome) => return outcome,
     };
-    let dto = match scan_chapters(source, parsed.value("mpls")) {
+    let dto = match scan(source, parsed.value("mpls")) {
         Ok(dto) => dto,
         Err(error) if error.starts_with("[CLI_INVALID_ARGUMENT]") => {
             return CliOutcome::fail(EXIT_USAGE, format!("{error}\n{CHAPTER_SCAN_USAGE}"));
@@ -1239,6 +1264,25 @@ fn chapter_scan(args: &[String]) -> CliOutcome {
     }
     let mut text = String::new();
     text.push_str(&format!("来源：{}\n", dto.source));
+    if dto.timestamp_source == "mkv" {
+        text.push_str(&format!(
+            "MKV · {} · {} 章\n",
+            human_ns(dto.total_duration_ns),
+            dto.chapters.len()
+        ));
+        for (chapter, name) in dto.chapters.iter().zip(&dto.embedded_names) {
+            text.push_str(&format!(
+                "  {:02}. {}  {}\n",
+                chapter.index + 1,
+                human_ns(chapter.start_ns),
+                name
+            ));
+        }
+        for warning in &dto.warnings {
+            text.push_str(&format!("  - {warning}\n"));
+        }
+        return CliOutcome::ok(text);
+    }
     text.push_str(&format!("播放列表：{}\n", dto.playlist_path));
     text.push_str(&format!(
         "ID：{}；版本：{}；自动选择：{}；候选：{}\n",
@@ -1291,7 +1335,33 @@ fn chapter_scan(args: &[String]) -> CliOutcome {
 const CHAPTER_APPLY_USAGE: &str =
     "用法：chapter apply --mkv PATH --chapters <JSON_PATH|-> [--mkvpropedit PATH] [--dry-run] [--json]";
 
-fn chapter_apply_command(args: &[String], context: &CliContext, stdin: Option<&str>) -> CliOutcome {
+type ChapterWriter = fn(
+    &str,
+    &[ChapterEntry],
+    &MkvpropeditEnv,
+) -> Result<chapter_apply::ChapterApplyOutcome, String>;
+
+/// Allow the engine to track a successful in-place edit in its capture history.
+/// Validation, parsing, dry runs and the CLI response stay in the core.
+pub fn chapter_apply_with(
+    args: &[String],
+    context: &CliContext,
+    stdin: Option<&str>,
+    write: ChapterWriter,
+) -> CliOutcome {
+    let json_mode = args
+        .iter()
+        .any(|arg| arg == "--json" || arg.starts_with("--json="));
+    let outcome = chapter_apply_command(args, context, stdin, write);
+    finalize_json(outcome, json_mode, &context.program_name, "chapter apply")
+}
+
+fn chapter_apply_command(
+    args: &[String],
+    context: &CliContext,
+    stdin: Option<&str>,
+    write: ChapterWriter,
+) -> CliOutcome {
     let parsed = match parse_options(
         args,
         &["mkv", "chapters", "mkvpropedit"],
@@ -1329,7 +1399,7 @@ fn chapter_apply_command(args: &[String], context: &CliContext, stdin: Option<&s
     if parsed.flag("dry-run") {
         return chapter_apply_dry_run(mkv, &chapters, &env, parsed.flag("json"));
     }
-    let outcome = match chapter_apply::apply_chapters(mkv, &chapters, &env, &SystemCommandRunner) {
+    let outcome = match write(mkv, &chapters, &env) {
         Ok(outcome) => outcome,
         Err(error) => return CliOutcome::fail(chapter_error_code(&error), error),
     };
@@ -1516,7 +1586,26 @@ fn human_ns(ns: u64) -> String {
 
 const SPLIT_USAGE: &str = "用法：split --plan <JSON_PATH|-> [--mkvmerge PATH] [--dry-run] [--json]";
 
-fn command_split(args: &[String], context: &CliContext, stdin: Option<&str>) -> CliOutcome {
+/// Publish an output receipt only for a completed, non-preview split.
+pub fn split_with(
+    args: &[String],
+    context: &CliContext,
+    stdin: Option<&str>,
+    published: impl FnOnce(&split::MkvSplitResultDto),
+) -> CliOutcome {
+    let json_mode = args
+        .iter()
+        .any(|arg| arg == "--json" || arg.starts_with("--json="));
+    let outcome = command_split(args, context, stdin, published);
+    finalize_json(outcome, json_mode, &context.program_name, "split")
+}
+
+fn command_split(
+    args: &[String],
+    context: &CliContext,
+    stdin: Option<&str>,
+    published: impl FnOnce(&split::MkvSplitResultDto),
+) -> CliOutcome {
     let parsed = match parse_options(
         args,
         &["plan", "mkvmerge"],
@@ -1671,7 +1760,10 @@ fn command_split(args: &[String], context: &CliContext, stdin: Option<&str>) -> 
     let cancel = AtomicBool::new(false);
     let mut progress = |_event: split::MkvSplitProgressDto| {};
     let result = match split::run_mkv_split(&request, &env, &cancel, &mut progress) {
-        Ok(result) => result,
+        Ok(result) => {
+            published(&result);
+            result
+        }
         Err(error) => return CliOutcome::fail(chapter_error_code(&error), error),
     };
     if parsed.flag("json") {
@@ -2706,7 +2798,9 @@ mod tests {
 
         let version = run_text(&ctx, &["--version"]);
         assert_eq!(version.exit_code, EXIT_OK);
-        assert!(version.stdout.starts_with("blushift-linux-headless 0.1.0"));
+        assert!(version
+            .stdout
+            .starts_with(&format!("blushift-linux-headless {CLI_VERSION} ")));
         assert!(version.stdout.contains("blushift-core"));
 
         let no_args = run(&[], &ctx);

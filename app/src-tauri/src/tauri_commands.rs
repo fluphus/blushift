@@ -916,9 +916,18 @@ pub async fn headless_settings_get(
 pub async fn headless_settings_set(
     runtime: tauri::State<'_, Arc<EngineRuntime>>,
     settings: HeadlessSettings,
+    expected_revision: Option<String>,
 ) -> Result<headless_daemon::HeadlessStatusDto, String> {
     let runtime = Arc::clone(runtime.inner());
-    run_blocking(move || headless_daemon::headless_settings_set(&runtime, settings)).await
+    run_blocking(move || {
+        headless_daemon::headless_settings_set_checked(
+            &runtime,
+            settings,
+            expected_revision.as_deref(),
+            false,
+        )
+    })
+    .await
 }
 
 #[tauri::command]
@@ -935,6 +944,43 @@ pub async fn headless_run_now(
 ) -> Result<headless_daemon::HeadlessStatusDto, String> {
     let runtime = Arc::clone(runtime.inner());
     run_blocking(move || headless_daemon::headless_run_now(&runtime, drive)).await
+}
+
+#[tauri::command]
+pub async fn capture_history_list() -> Result<Vec<blushift_engine::capture_history::Capture>, String>
+{
+    run_blocking(blushift_engine::capture_history::list).await
+}
+
+#[tauri::command]
+pub async fn capture_history_check(
+    query: blushift_engine::capture_history::CaptureQuery,
+) -> Result<Option<blushift_engine::capture_history::CheckedCapture>, String> {
+    run_blocking(move || blushift_engine::capture_history::check(query)).await
+}
+
+#[tauri::command]
+pub async fn capture_history_write_nfos(
+    job_id: String,
+    entries: Vec<episodes::RecordedEpisode>,
+) -> Result<Vec<String>, String> {
+    run_blocking(move || blushift_engine::capture_history::write_nfos(&job_id, entries)).await
+}
+
+#[tauri::command]
+pub async fn capture_history_forget(job_id: String) -> Result<(), String> {
+    run_blocking(move || blushift_engine::capture_history::forget(&job_id)).await
+}
+
+#[tauri::command]
+pub async fn headless_resolve_review(
+    runtime: tauri::State<'_, Arc<EngineRuntime>>,
+    review_id: String,
+    title_ids: Option<Vec<u32>>,
+) -> Result<headless_daemon::HeadlessStatusDto, String> {
+    let runtime = Arc::clone(runtime.inner());
+    run_blocking(move || headless_daemon::headless_resolve_review(&runtime, review_id, title_ids))
+        .await
 }
 
 #[tauri::command]

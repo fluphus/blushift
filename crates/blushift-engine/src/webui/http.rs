@@ -1450,8 +1450,15 @@ fn static_route(request: &Request, config: &ServerConfig, path: &str) -> Respons
         return app_shell(config);
     }
     if let Some(assets) = &config.assets {
+        if accepts_gzip(&request.headers)
+            && let Some((bytes, mime)) = assets.gzip(path)
+        {
+            return Response::asset(bytes.to_vec(), mime)
+                .with_header("Content-Encoding", "gzip")
+                .with_header("Vary", "Accept-Encoding");
+        }
         if let Some((bytes, mime)) = assets.get(path) {
-            return Response::asset(bytes, &mime);
+            return Response::asset(bytes, &mime).with_header("Vary", "Accept-Encoding");
         }
     }
     // SPA 回退：没有文件扩展名的路径视为应用内深链，返回 shell；带扩展名的按 404。
@@ -1471,6 +1478,36 @@ fn app_shell(config: &ServerConfig) -> Response {
         Some(html) => Response::app_html(inject_bridge(&html)),
         None => Response::fallback_html(PANEL_HTML),
     }
+}
+
+// Prefer gzip when the client advertises it. Explicit exclusions override
+// wildcards, including when the client sends multiple Accept-Encoding lines.
+fn accepts_gzip(headers: &[(String, String)]) -> bool {
+    let mut gzip = None;
+    let mut wildcard = None;
+    let mut identity = 0.0_f32;
+    for item in headers
+        .iter()
+        .filter(|(name, _)| name == "accept-encoding")
+        .flat_map(|(_, value)| value.split(','))
+    {
+        let (coding, weight) = item.split_once(';').map_or((item, 1.0), |(name, param)| {
+            let q = param
+                .split_once('=')
+                .filter(|(k, _)| k.trim().eq_ignore_ascii_case("q"))
+                .and_then(|(_, v)| v.trim().parse::<f32>().ok())
+                .filter(|value| (0.0..=1.0).contains(value))
+                .unwrap_or(0.0);
+            (name, q)
+        });
+        match coding.trim().to_ascii_lowercase().as_str() {
+            "gzip" | "x-gzip" => gzip = Some(weight.min(gzip.unwrap_or(1.0))),
+            "*" => wildcard = Some(weight.min(wildcard.unwrap_or(1.0))),
+            "identity" => identity = weight,
+            _ => {}
+        }
+    }
+    gzip.or(wildcard).is_some_and(|q| q > 0.0 && q >= identity)
 }
 
 fn has_file_extension(path: &str) -> bool {
@@ -2882,6 +2919,43 @@ mod tests {
         assert!(body(&response).contains("/api/v1/ipc"));
         assert!(!body(&response).contains("http://"));
         assert!(!response.contains("Access-Control-Allow-Origin"));
+    }
+
+    #[test]
+    fn gzip_negotiation_respects_explicit_exclusions_and_preferences() {
+        let accepts = |values: &[&str]| {
+            let headers: Vec<_> = values
+                .iter()
+                .map(|v| ("accept-encoding".to_owned(), v.to_string()))
+                .collect();
+            accepts_gzip(&headers)
+        };
+        for value in [
+            "gzip",
+            "GZIP, br",
+            "*",
+            "deflate, gzip; q=0.5",
+            "gzip, identity;q=0",
+        ] {
+            assert!(accepts(&[value]), "{value}");
+        }
+        for value in [
+            "",
+            "identity",
+            "br",
+            "not-gzip",
+            "*;q=0",
+            "gzip;q=0.00",
+            "gzip;q=nan",
+            "gzip;q=x, *",
+            "gzip;Q=0, *",
+            "gzip;q=0.1, identity;q=0.9",
+        ] {
+            assert!(!accepts(&[value]), "{value}");
+        }
+        assert!(!accepts(&[]));
+        assert!(accepts(&["br", "gzip"]));
+        assert!(!accepts(&["*", "gzip;q=0"]));
     }
 
     #[test]

@@ -52,13 +52,40 @@ Register event listeners before submitting a job. Associate updates with the ope
 
 For a single disc, probe before submitting a new job. `disc_list_titles` lists video titles. `cd_probe_toc` reads the CD table of contents. `cd_calibration_apply` saves the selected correction after review. Calibration is specific to the drive.
 
+### Disc selection and automatic jobs
+
+- `disc_list_titles` includes `guide`. Use `recommendedIds` as a suggestion. `needsReview` stops unattended smart selection. `groups[]` links a continuous title to its ordered parts. `matches[]` carries title IDs, episode ranges and sparse chapter names. `edition` can be null even when the disc has a readable volume label. See [matching rules](DISC-GUIDE.md).
+- `disc rip --title smart` stops with `DISC_SELECTION_REQUIRED` for uncertain choices. If the selected files are already present, `DISC_ALREADY_SAVED` includes `result.duplicateJobId` in JSON output. Look it up with `history --json` or explicitly select the title IDs to save another copy.
+- Pass the original `guide.layoutKey` as `expectedLayoutKey` when starting an MKV job from a title list. On `DISC_LAYOUT_CHANGED`, read the list again. Do not carry a selection across disc changes.
+- `disc_list_drives` returns `policyKey`. Use it as the key in `settings.drivePolicies`. Read `headless_settings_get` before changing a setting. Submit the complete settings object and its original `settingsRevision` as `headless_settings_set({ settings, expectedRevision })`. On `HEADLESS_SETTINGS_CONFLICT`, reload the settings and review the edits. Older clients may omit the revision. A legacy WebUI request without the map preserves existing per-drive choices. The global MKV scope accepts `all`, `main` and `smart`.
+- `headless_status.triggerState` reports whether insertions can start jobs in the running process. `ready` still requires the saved global switch and media policy. `disabled` includes WebUI-only and dry-run launches. `unavailable` indicates a watcher startup failure. This field is read-only and separate from `settings.enabled` and `settingsRevision`.
+- A pending decision appears in `headless_status.reviews`. A duplicate can include `duplicateJobId` for opening the exact earlier receipt. Looking it up leaves the pending decision open. Send `headless_resolve_review({ reviewId, titleIds: [2, 4] })` or explicitly send `titleIds: null` to skip. IDs refer to the probed title list. The one-use request queues a recheck. Read status and recent results to observe execution. A changed disc or expired review requires a fresh scan.
+
+### Rip history
+
+`capture_history_list()` returns recent receipts without opening output files. To check the current files, call `capture_history_check({ query })`. The result is null or `{ record, available }` with one availability flag per output file. The three query forms are:
+
+```ts
+{ kind: "job", jobId }
+{ kind: "mkv", layoutKey, titleIds }
+{ kind: "cd", toc }
+```
+
+Successful splits also publish a separate `mode: "mkv"`, `origin: "split"` receipt under the returned `jobId`. Its files contain only published segments in plan order. It has no disc layout key. An in-place chapter write by Blushift refreshes the file size and modification time of matching receipts. Missing timestamps, replaced or externally changed files and forgotten receipts cannot be rebound by name alone.
+
+If mkvmerge explicitly refuses to split a track, the CLI and `chapter_mkv_split` report `MKV_SPLIT_UNSUPPORTED_TRACK`. The CLI exits with code 5. HTTP returns `error.code = "mkv_split_unsupported_track"` and the WebUI bridge restores the uppercase prefix. No track is discarded or transcoded, and no split receipt is saved. A dry run validates the plan without executing mkvmerge, so only the actual split can report this limitation.
+
+The job check also returns incomplete jobs. Disc queries look for successful results with files still present. The server takes file paths from its own receipts. `capture_history_forget({ jobId })` requires write access and removes one receipt only. This API works on headless hosts independently of the desktop archive.
+
+`capture_history_write_nfos({ jobId, entries })` creates episode NFO files for a verified MKV capture or split. Each entry uses a zero-based `fileIndex` from the original receipt and includes `showTitle`, `season`, `episode` and `title`. Optional fields are `plot`, `aired` and `runtimeMinutes`. Caller-supplied paths are rejected. The host rechecks the directory, file size and modification time before writing. A conflict with an existing NFO stops the batch during validation. An I/O failure after writing begins can leave some new files in place.
+
 ### Playback and tools
 
 The desktop player uses `player://event`. Media changes arrive on `disc://event`. Listen for a disc change before reusing cached title selections, thumbnails or metadata. Long-running dependency installs report `deps://progress`. Read `deps_status` again after an install, repair or cancellation. The [dependency guide](DEPENDENCIES.md) covers separate installations, checksums and licensing.
 
 ### Chapters and menu recognition
 
-`chapter_scan` reads chapter times from the playlist. `chapter_preview` loads a menu image. `chapter_ocr` and `chapter_ai_ocr` return name suggestions for review. Only `chapter_apply` writes the reviewed chapters to the MKV. Check `chapter_tool_status` before writing or splitting. The desktop command `chapter_set_tool_directory` accepts `directory: null` to restore automatic discovery.
+`chapter_scan` reads a Blu-ray playlist or a local MKV. The result identifies the timeline with `timestampSource: "mpls" | "mkv"`. MKV scans return one `embeddedNames` entry per chapter, with an empty string for missing names. Omit the playlist ID for an MKV. `chapter_preview` loads a menu image. `chapter_ocr` and `chapter_ai_ocr` return name suggestions for review. Only `chapter_apply` writes the reviewed chapters to the MKV. Check `chapter_tool_status` before writing or splitting. The desktop command `chapter_set_tool_directory` accepts `directory: null` to restore automatic discovery.
 
 For model access, `chapter_ai_models` lists models. `chapter_ai_save_key` returns a credential reference. `chapter_ai_forget_key` removes a saved key. The desktop and WebUI use separate stores. Never put the key, browser reference or login token in logs or error reports. The [OCR guide](CHAPTER-OCR.md) covers image preview verification, correction and CLI requests.
 

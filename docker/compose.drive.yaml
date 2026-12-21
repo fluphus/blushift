@@ -1,0 +1,8 @@
+# Optional override. Pass this file explicitly after compose.yaml.
+# See docs/DOCKER.md for device selection, group membership and SCSI access.
+services:
+  blushift:
+    devices:
+      - "${BLUSHIFT_DRIVE:?Select an optical drive such as /dev/sr0}:${BLUSHIFT_DRIVE}:rw"
+    group_add:
+      - "${BLUSHIFT_DRIVE_GID:?Set the numeric group ID of the optical device}"

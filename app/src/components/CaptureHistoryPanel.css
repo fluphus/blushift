@@ -1,0 +1,75 @@
+.history-page {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  font-size: 13px;
+  container: history / inline-size;
+}
+.history-page > * { flex: none; min-width: 0; }
+.history-page .history-heading { padding-block: 14px; }
+.history-heading h2 {
+  flex: 1;
+  margin: 0;
+  font: 620 18px/1.4 var(--ui-font);
+  overflow-wrap: anywhere;
+}
+.history-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  min-width: 0;
+}
+.history-list { display: grid; grid-template-columns: minmax(0, 1fr); }
+.history-line .history-name,
+.history-line .history-path,
+.history-line .bs-text-input {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+.history-path, .existing-capture {
+  overflow-wrap: anywhere;
+  margin: 0;
+  line-height: 1.55;
+  user-select: text;
+}
+.history-path { color: var(--text-muted); }
+.history-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 1em;
+  align-items: center;
+  color: var(--text);
+  padding: 13px 2px;
+  gap: 14px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: none;
+  text-align: start;
+  cursor: pointer;
+  font: inherit;
+  min-width: 0;
+}
+.history-name { display: grid; gap: 4px; min-width: 0; }
+.history-name strong { font-weight: 600; font-size: 14px; }
+.history-name span, .history-name strong { overflow-wrap: anywhere; }
+.history-name .muted { font-size: 12px; }
+.history-entry > [aria-hidden] { font-size: 18px; color: var(--text-muted); }
+.history-entry [data-outcome] { font-size: 12px; color: var(--text-muted); }
+.history-entry [data-outcome="failed"] { color: var(--danger); }
+.history-entry:hover:not(:disabled) strong,
+.history-entry:focus-visible strong,
+.history-line button[aria-expanded="true"] { color: var(--laser); }
+.history-file { border-top: 1px solid var(--border); padding-block: 10px; }
+.history-actions { margin-top: 24px; justify-content: end; }
+.history-search, .history-location { margin-block: 6px 16px; }
+.history-file [hidden] { display: none !important; }
+.history-file > div + div:not([hidden]) { margin-top: 12px; }
+.history-page .history-entry:focus-visible { outline-offset: -2px; }
+@media (prefers-reduced-motion: no-preference) {
+  .history-name strong { transition: color 140ms ease; }
+}
+@container history (max-width: 440px) {
+  .history-line .history-name, .history-line .history-path { flex-basis: 100%; }
+  .history-entry { gap: 6px; }
+  .history-heading h2 { flex-basis: 100%; }
+}

@@ -155,7 +155,6 @@ import type {
   ArchiveCaptureStatus,
   ArchiveDiscKind,
   ArchiveRecordInput,
-  ArchiveRecordResultDto,
   ArchiveTitleDto,
   BdHkDownloadDto,
   BdRipEventDto,
@@ -185,7 +184,10 @@ import { useMakemkvBackupProgress } from "../hooks/useMakemkvBackupProgress";
 import { useDiscEventsContext } from "./DiscEventsProvider";
 import { useOptionalGlobalTaskMonitor, useSharedDriveLeases } from "./GlobalTaskMonitor";
 import { DiscMetadata } from "./DiscMetadata";
-import { ripEpisodeTargets } from "../lib/episodeMetadata";
+import { guidedTargets, ripEpisodeTargets } from "../lib/episodeMetadata";
+import { discIdentity, guideOptions } from "../lib/discGuide";
+import { isStagedCapture } from "../lib/captureHistory";
+import { ExistingCaptureHint } from "./ExistingCaptureHint";
 import { ChapterDraftScope } from "./ChapterDraftScope";
 import { ChapterOcrCard } from "./ChapterOcrCard";
 import { ExternalPlayActions } from "./ExternalPlayActions";
@@ -769,6 +771,7 @@ export function DiscRipPanel({
   const toast = useToast();
   const { can, features, isWebUi, smbBaseUrl } = useHostCapabilities();
   const canOpenOutputDir = can("open_output_dir");
+  const canRecordArchive = !isWebUi && can("archive_record");
   const showExternalPlay = isWebUi || smbBaseUrl.trim() !== "";
   const globalMonitor = useOptionalGlobalTaskMonitor();
   const noteBdRipJob = globalMonitor?.noteBdRipJob;
@@ -1448,6 +1451,7 @@ export function DiscRipPanel({
    * 的 active/last 快照补齐（页面重挂后也能恢复「已用时间」）。
    */
   const ripStartedAtByJobRef = useRef<Map<string, number>>(new Map());
+  const capturedLayout = useRef(new Map<string, string>());
   /** 当前作用域的抓取任务视图（后端事件/状态按 jobId+drive 路由后落到对应盘）。 */
   const ripJob = getBdRipJob(ripJobs, scopeKey);
   const jobId = ripJob.jobId;
@@ -1565,16 +1569,17 @@ export function DiscRipPanel({
     async (
       jobId: string,
       buildRecord: () => Promise<ArchiveRecordInput>,
-    ): Promise<{ record: ArchiveRecordInput; recorded: ArchiveRecordResultDto } | null> => {
-      if (typeof window !== "undefined" && !("__TAURI_INTERNALS__" in window)) return null;
+    ): Promise<void> => {
+      if (!canRecordArchive) return;
+      if (typeof window !== "undefined" && !("__TAURI_INTERNALS__" in window)) return;
       if (
         archiveRecordedJobsRef.current.has(jobId) ||
         archiveRecordInFlightJobsRef.current.has(jobId)
       ) {
-        return null;
+        return;
       }
       const attemptsUsed = archiveRecordAttemptsRef.current.get(jobId) ?? 0;
-      if (attemptsUsed >= ARCHIVE_RECORD_MAX_ATTEMPTS) return null;
+      if (attemptsUsed >= ARCHIVE_RECORD_MAX_ATTEMPTS) return;
       archiveRecordInFlightJobsRef.current.add(jobId);
       let lastError: unknown = null;
       try {
@@ -1582,11 +1587,12 @@ export function DiscRipPanel({
           archiveRecordAttemptsRef.current.set(jobId, attempt + 1);
           try {
             const record = await buildRecord();
-            const recorded = await archiveRecord(record);
+            if (isStagedCapture(record.outputDir)) return;
+            await archiveRecord(record);
             // 后端以 jobId 幂等；成功返回（含 duplicate=true）后前端不再重试。
             archiveRecordedJobsRef.current.add(jobId);
             notifyArchiveChanged();
-            return { record, recorded };
+            return;
           } catch (error) {
             lastError = error;
             const retryDelay = ARCHIVE_RECORD_RETRY_DELAYS_MS[attempt];
@@ -1594,17 +1600,17 @@ export function DiscRipPanel({
               await new Promise<void>((resolve) => {
                 window.setTimeout(resolve, retryDelay);
               });
-              if (!mountedRef.current) return null;
+              if (!mountedRef.current) return;
             }
           }
         }
         toast.pushError(tr("档案未记录"), lastError, tr(ARCHIVE_RECORD_FAILURE_HINT), "task");
-        return null;
+        return;
       } finally {
         archiveRecordInFlightJobsRef.current.delete(jobId);
       }
     },
-    [toast],
+    [canRecordArchive, toast],
   );
 
   /**
@@ -1616,7 +1622,7 @@ export function DiscRipPanel({
    */
   const recordBdRipToArchive = useCallback(
     async (jobId: string, driveHint: string | null) => {
-      const submitted = await submitArchiveRecord(jobId, async () => {
+      await submitArchiveRecord(jobId, async () => {
         const snapshot = await makemkvRipStatus();
         const last = snapshot.last.find((job) => job.jobId === jobId);
         // 终态事件后若快照尚未带 result（极端时序），当作可重试失败；不能用空记录
@@ -1675,21 +1681,8 @@ export function DiscRipPanel({
         };
         return record;
       });
-      if (submitted === null) return;
-      const { record, recorded } = submitted;
-      if (
-        recorded.addedCapture &&
-        (record.status === "success" || record.status === "partial")
-      ) {
-        toast.push({
-          source: "task",
-          kind: "success",
-          title: tr("已加入档案盒"),
-          message: `《${recorded.entry.display.title}》· ${bdResultStatusLabel(record.status)}`,
-        });
-      }
     },
-    [submitArchiveRecord, toast],
+    [submitArchiveRecord],
   );
 
   const onProgress = useCallback(
@@ -1782,7 +1775,7 @@ export function DiscRipPanel({
   }, [applyBackupStatus]);
 
   /**
-   * A0 档案盒：BDMV 原盘备份终态自动落库（成功/失败/取消都记录，成功才 toast）。
+   * A0 档案盒：BDMV 原盘备份终态自动落库（成功/失败/取消都记录）。
    *
    * 备份结果 DTO 没有字节总量（MakeMKV backup 不报告），这里 `sizeBytes` 传 null，
    * 由后端 `archive_record` 对 `createdEntries[].path` 做只读 stat 补全（文件取长度、
@@ -1790,7 +1783,7 @@ export function DiscRipPanel({
    */
   const recordBackupToArchive = useCallback(
     async (jobId: string) => {
-      const submitted = await submitArchiveRecord(jobId, async () => {
+      await submitArchiveRecord(jobId, async () => {
         const snapshot = await makemkvBackupStatus();
         const last = snapshot.last;
         if (last === null || last.jobId !== jobId || last.result === null) {
@@ -1857,18 +1850,8 @@ export function DiscRipPanel({
         };
         return record;
       });
-      if (submitted === null) return;
-      const { record, recorded } = submitted;
-      if (recorded.addedCapture && record.status === "success") {
-        toast.push({
-          source: "task",
-          kind: "success",
-          title: tr("已加入档案盒"),
-          message: tr("《{0}》· BDMV 备份", recorded.entry.display.title),
-        });
-      }
     },
-    [submitArchiveRecord, toast],
+    [submitArchiveRecord],
   );
 
   const onBackupEvent = useCallback(
@@ -2110,7 +2093,7 @@ export function DiscRipPanel({
           type: "success",
           key: requestKey,
           titles: dto,
-          selected: new Set(defaultSelectedTitleIds(dto.titles, dto.similarLongTitles)),
+          selected: new Set(defaultSelectedTitleIds(dto.titles, dto.similarLongTitles, dto.guide)),
           now: Date.now(),
         });
       } catch (error) {
@@ -2384,6 +2367,7 @@ export function DiscRipPanel({
         ...(sourceKind === "disc"
           ? { drive }
           : { sourceKind, path: sourceValue.trim() }),
+        ...(titles?.guide ? { expectedLayoutKey: titles.guide.layoutKey } : {}),
         titleIds: allMode ? null : titleIds,
         all: allMode,
         outputDir: outputDir.trim(),
@@ -2398,6 +2382,13 @@ export function DiscRipPanel({
         allTitleCount: allMode && titles !== null ? titles.titles.length : null,
       });
       if (!mountedRef.current) return;
+      if (titles?.guide) {
+        capturedLayout.current.set(started.jobId, titles.guide.layoutKey);
+        if (capturedLayout.current.size > 128) {
+          const oldest = capturedLayout.current.keys().next().value;
+          if (oldest) capturedLayout.current.delete(oldest);
+        }
+      }
       const startedAtMs = parseRipStartedAtMs(started.startedAt);
       const receipt = {
         type: "started" as const,
@@ -3151,8 +3142,11 @@ export function DiscRipPanel({
   }, [clearPreviewLocal, playerEventTick, preview, refreshLeases]);
 
   // R108：Bangumi 搜索预填（只预填不自动搜索）——光盘名 → 首个勾选标题名 → 首个标题名。
+  const language = uiLanguage();
+  const identity = useMemo(() => discIdentity(titles?.guide, language), [titles, language]);
+  const guide = useMemo(() => guideOptions(titles?.guide), [titles, language]);
   const bangumiPrefill = useMemo(() => {
-    const discName = titles?.disc.name?.trim() ?? "";
+    const discName = identity.keyword || titles?.disc.name?.trim() || "";
     if (discName !== "") return discName;
     if (titles === null) return "";
     const candidates = allMode
@@ -3160,15 +3154,17 @@ export function DiscRipPanel({
       : titles.titles.filter((title) => selected.has(title.id));
     const named = candidates.find((title) => (title.name ?? "").trim() !== "");
     return (named?.name ?? "").trim();
-  }, [allMode, selected, titles]);
+  }, [allMode, selected, titles, identity.keyword]);
 
   const chapterOcrSource = useMemo(
     () => resolveChapterScanSource({ sourceKind, drive, sourceValue, webUi: isWebUi }),
     [sourceKind, drive, sourceValue, isWebUi],
   );
-  const chapterSourceScope = JSON.stringify([scopeKey, chapterDiscRevisions[scopeKey]]);
+  const chapterSourceScope = JSON.stringify([scopeKey, chapterDiscRevisions[scopeKey], titles?.guide?.layoutKey]);
   const ripResult = last?.result ?? null;
-  const resultSourceMatches = ripResult !== null && (sourceKind === "disc"
+  const layoutAtStart = last && capturedLayout.current.get(last.jobId);
+  const resultSourceMatches = ripResult !== null && (!titles?.guide || layoutAtStart === titles.guide.layoutKey)
+    && (sourceKind === "disc"
     ? driveScopeKey(ripResult.drive) === scopeKey
     : expectedSource !== null && robotSourceMatches(expectedSource, ripResult.source));
   const currentChapterTitles = boundToSource ? titles?.titles ?? null : null;
@@ -3186,9 +3182,10 @@ export function DiscRipPanel({
   }, [ripResult, resultChapterTitles]);
   const episodeTargets = useMemo(() => {
     if (active || !ripResult?.outputs.length) return [];
-    return ripEpisodeTargets(ripResult.outputs, chapterOcrTargets, ripResult.titleAttempts ?? [],
+    const rows = ripEpisodeTargets(ripResult.outputs, chapterOcrTargets, ripResult.titleAttempts ?? [],
       ripResult.status !== "success" || ripResult.pendingTitles.length > 0, resultChapterTitles ?? []);
-  }, [active, chapterOcrTargets, resultChapterTitles, ripResult]);
+    return resultChapterTitles ? guidedTargets(rows, titles?.guide?.matches, titles?.guide?.groups) : rows;
+  }, [active, chapterOcrTargets, resultChapterTitles, ripResult, titles]);
   /** 当前展开 OCR 卡的行（`null` = 全部收起；同时只展开一行，避免重复 OCR 会话/误写）。 */
   const [chapterOcrOpenPath, setChapterOcrOpenPath] = useState<string | null>(null);
   /**
@@ -3342,6 +3339,13 @@ export function DiscRipPanel({
     () => titleChoices(titles?.titles ?? []),
     [titles],
   );
+  const selectGuide = (ids: number[]) => {
+    if (!titles || active || !boundToSource) return;
+    const available = new Set(titles.titles.filter((t) => !t.suspectedFake).map((t) => t.id));
+    if (!ids.length || !ids.every((id) => available.has(id))) return;
+    if (allMode) setAllFor(null);
+    dispatchProbe({ type: "select", key: scopeKey, selected: new Set(ids) });
+  };
   const selectMainTitleOnly = () => {
     if (longestDurationTitle === null || active) return;
     if (allMode) setAllFor(null);
@@ -4427,6 +4431,7 @@ export function DiscRipPanel({
                                   sourceReason={resultChapterSourceReason}
                                   sourceScope={chapterSourceScope}
                                   resultTitle={chapterTarget}
+                                  guideMatch={chapterTarget && resultChapterTitles ? guide.choices.get(chapterTarget.titleId) : null}
                                   titles={resultChapterTitles}
                                   selected={selected}
                                   busy={startBusy || active}
@@ -4462,6 +4467,7 @@ export function DiscRipPanel({
                                   sourceReason={resultChapterSourceReason}
                                   sourceScope={chapterSourceScope}
                                   resultTitle={chapterTarget}
+                                  guideMatch={chapterTarget && resultChapterTitles ? guide.choices.get(chapterTarget.titleId) : null}
                                   titles={resultChapterTitles}
                                   selected={selected}
                                   busy={startBusy || active}
@@ -4483,8 +4489,9 @@ export function DiscRipPanel({
               </div>
             )}
             {exportMode === "mkv" && episodeTargets.length > 0 && (
-              <DiscMetadata key={JSON.stringify([chapterSourceScope, last.jobId])}
+              <DiscMetadata key={JSON.stringify([chapterSourceScope, last.jobId])} jobId={isWebUi ? last.jobId : undefined}
                 keyword={resultSourceMatches ? bangumiPrefill : ""} targets={episodeTargets} disabled={startBusy}
+                catalogName={resultSourceMatches ? titles?.guide?.edition?.name : undefined}
                 onSplit={(path) => {
                   if (mkvSplitOpenPath !== path) toggleMkvSplitRow(path);
                   const id = "mkv-split-panel-" + path;
@@ -4889,7 +4896,9 @@ export function DiscRipPanel({
           <section ref={thumbListRef} className="bs-table-section" aria-label={tr("标题列表")}>
             <div className="bs-disc-summary-bar">
               <div className="bs-disc-summary-tags">
-                <strong>{titles.disc.name ?? tr("未命名盘片")}</strong>
+                <strong title={identity.detail || undefined}>{identity.name || titles.disc.name || tr("未命名盘片")}</strong>
+                {identity.disc && <span className="muted">{identity.disc}</span>}
+                {guide.summary && <span className="muted">{guide.summary}</span>}
                 <span className="muted">{tr("已选 {0}/{1}", selectedCount, titles.titles.length)}</span>
                 {titles.cached && <span className="muted">{tr("上次读取的列表")}</span>}
                 {!boundToSource && <span className="badge error">{tr("来源不匹配，请重新读取")}</span>}
@@ -4915,6 +4924,17 @@ export function DiscRipPanel({
               {titles.titles.length > 0 && (
                 <div className="bs-disc-summary-tools">
                   <div className="video-batch-actions" role="group" aria-label={tr("批量选择视频")}>
+                    {titles.guide && titles.guide.recommendedIds.length > 0 &&
+                      (titles.guide.edition || guide.groups.length > 0) && (
+                      <button type="button" className="btn small ghost" disabled={active || !boundToSource}
+                        onClick={() => selectGuide(titles.guide!.recommendedIds)}>
+                        {tr("使用推荐")}
+                      </button>
+                    )}
+                    {guide.groups.length === 1 && (
+                      <button type="button" className="btn small ghost" disabled={active || !boundToSource}
+                        onClick={() => selectGuide([guide.groups[0].compilation])}>{tr("只选连播版")}</button>
+                    )}
                     <button
                       type="button"
                       className="btn small ghost"
@@ -5066,6 +5086,10 @@ export function DiscRipPanel({
               </p>
             )}
 
+            {boundToSource && !active && !ripResult && selectedCount > 0 && titles.guide?.layoutKey.startsWith("v1:") && (
+              <ExistingCaptureHint query={{ kind: "mkv", layoutKey: titles.guide.layoutKey,
+                titleIds: (allMode ? titles.titles.map((t) => t.id) : [...selected]).sort((a, b) => a - b) }} />
+            )}
             {titles.titles.length === 0 ? (
               <div className="empty-state">
                 {tr("未发现可用视频标题。")}
@@ -5168,7 +5192,9 @@ export function DiscRipPanel({
                               />
                             </td>}
                             <td className="video-name">
-                              {titleNameLabel(title)}
+                              {guide.names.get(title.id)
+                                ? <span title={titleNameLabel(title)}>{guide.names.get(title.id)}</span>
+                                : titleNameLabel(title)}
                               {previewing && (
                                 <span className="badge warn" style={{ marginLeft: 6 }}>
                                   {tr("预览中")}

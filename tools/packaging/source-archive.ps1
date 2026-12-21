@@ -35,6 +35,10 @@ $script:AppSourceArchiveLicense = 'GPL-3.0-or-later'
 # git archive 收录的顶层路径（只含构建所需源码；research/ 与研究缓存不收录）。
 # 注意：只在目标 commit 中真实存在（git ls-tree 命中）的路径才会传给 git archive；
 $script:AppSourceArchiveIncludePaths = @(
+    '.dockerignore',
+    'Dockerfile',
+    'compose.yaml',
+    'docker',
     '.gitattributes',
     '.github',
     '.gitignore',
@@ -60,6 +64,12 @@ $script:AppSourceArchiveRequiredRelative = @(
     'README.md',
     'README.zh-CN.md',
     'README.ja.md',
+    '.dockerignore',
+    'Dockerfile',
+    'compose.yaml',
+    'docker/compose.drive.yaml',
+    'docs/DOCKER.md',
+    'docs/DISC-GUIDE.md',
     'app/package.json',
     'app/package-lock.json',
     'app/src-tauri/Cargo.toml',
@@ -71,6 +81,11 @@ $script:AppSourceArchiveRequiredRelative = @(
     'crates/blushift-engine/build.rs',
     'crates/blushift-engine/data/ps3-disc-keys.bin',
     'crates/blushift-engine/data/PS3-DISC-KEYS.md',
+    'crates/blushift-engine/data/disc-catalog/catalog.zip',
+    'crates/blushift-engine/data/disc-catalog/manifest.json',
+    'crates/blushift-engine/data/disc-catalog/LICENSE',
+    'tools/disc-catalog/build_catalog.py',
+    'tools/disc-catalog/test_catalog.py',
     'crates/blushift-engine/src/lib.rs',
     'linux-headless/Cargo.toml',
     'linux-headless/Cargo.lock',
@@ -253,6 +268,11 @@ function New-AppSourceThirdPartyMd {
         $lines.Add('') | Out-Null
     }
 
+    $lines.Add('## TheDiscDB 离线盘表') | Out-Null
+    $lines.Add('') | Out-Null
+    $lines.Add('盘表源自 [TheDiscDb/data](https://github.com/TheDiscDb/data)，采用 MIT 许可。') | Out-Null
+    $lines.Add('固定版本、摘要及许可见 `crates/blushift-engine/data/disc-catalog/`，生成步骤见 `docs/DISC-GUIDE.md`。') | Out-Null
+    $lines.Add('') | Out-Null
     $lines.Add('## 第三方源码整理工具') | Out-Null
     $lines.Add('') | Out-Null
     $lines.Add('- `tools/packaging/archive-sources.ps1`：读取 deps-lock.json 生成') | Out-Null

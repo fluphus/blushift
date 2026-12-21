@@ -2,7 +2,7 @@
 //!（插盘 → 延迟 → 备份/MKV/CD 抓轨 → 原子转正 → 完成弹仓/Webhook）。
 //!
 //! 范围（V2）：
-//! - 视频盘：BD / DVD / UHD，按 `mode`（`backup` / `mkv`）与 `mkvScope`（`all` / `main`）
+//! - 视频盘：BD / DVD / UHD，按 `mode`（`backup` / `mkv`）与 `mkvScope`（`all` / `main` / `smart`）
 //!   自动抓取；`backup` 默认 `--decrypt`；
 //! - Audio CD：`cdEnabled` 打开时按 `cdAudioMode`（`perfect` / `master`）自动 CD 抓轨，
 //!   可选 MusicBrainz DiscID 元数据（`cdAutoMetadata`）；
@@ -32,6 +32,12 @@
 pub mod config;
 pub(crate) mod controller;
 pub(crate) mod eject;
+mod mkv;
+mod policy;
+use self::policy::PolicyActions;
+mod review;
+
+pub use review::HeadlessReviewDto;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -78,9 +84,8 @@ pub(crate) mod test_support {
                 .join("headless-daemon")
                 .join(format!("{label}-{}-{sequence}", std::process::id()));
             let _ = std::fs::remove_dir_all(&path);
-            std::fs::create_dir_all(&path).expect(
-                "创建 Headless 测试临时目录失败（检查 <crate>/target/test-tmp 写权限）",
-            );
+            std::fs::create_dir_all(&path)
+                .expect("创建 Headless 测试临时目录失败（检查 <crate>/target/test-tmp 写权限）");
             Self { path }
         }
 
@@ -136,7 +141,7 @@ impl RunOrigin {
 pub(crate) enum RunKind {
     /// MakeMKV `backup`（整盘备份）。
     Backup,
-    /// MakeMKV `mkv`（全部/最长正片标题抓取为 MKV）。
+    /// MakeMKV `mkv`（全部、最长正片、智能推荐或人工选片）。
     Mkv,
     /// cyanrip CD 抓轨（仅 Audio CD；默认关闭）。
     Cd,
@@ -209,7 +214,7 @@ pub struct HeadlessRunResultDto {
     pub mode: String,
     /// 来源：`insert` / `manual` / `startup`。
     pub origin: String,
-    /// 结果：`success` / `failed` / `cancelled`。
+    /// 结果：`success` / `failed` / `cancelled` / `skipped`（单轮需要选片）。
     pub outcome: String,
     /// 中文说明（可直接展示）。
     pub message: String,
@@ -269,19 +274,33 @@ pub struct HeadlessPendingDriveDto {
     pub remaining_seconds: u32,
 }
 
+/// Runtime state of the insertion trigger. Saving settings cannot override
+/// a WebUI-only launch or repair a watcher that failed to start.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TriggerState {
+    #[default]
+    Disabled,
+    Ready,
+    Unavailable,
+}
+
 /// `headless_settings_get` / `headless_settings_set` / `headless_status` /
 /// `headless_run_now` / `headless_cancel` 共用的状态载荷。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HeadlessStatusDto {
+    pub trigger_state: TriggerState,
     /// 当前生效设置（已规范化）。
     pub settings: HeadlessSettings,
+    /// 客户端可在保存时带回，拒绝覆盖更新的设置。
+    pub settings_revision: String,
     /// 设置文件绝对路径（展示/排障用）。
     pub settings_path: String,
     /// 设置读取/修复警告（`null` = 无）。
     pub warning: Option<String>,
     /// 顶层阶段：`idle` / `waiting` / `queued` / `starting` / `running` / `cancelling` /
-    /// `completed` / `failed` / `cancelled` / `skipped`。
+    /// `completed` / `failed` / `cancelled` / `skipped` / `review`。
     pub phase: String,
     /// 阶段说明（可直接展示；多任务时为汇总）。
     pub message: String,
@@ -311,6 +330,8 @@ pub struct HeadlessStatusDto {
     pub queued_drives: Vec<HeadlessQueuedDriveDto>,
     /// V2：每盘延迟倒计时。
     pub pending_drives: Vec<HeadlessPendingDriveDto>,
+    /// 等待人工选片的光驱，按槽位排序。等待期间不占用并发槽或设备租约。
+    pub reviews: Vec<HeadlessReviewDto>,
 }
 
 /// 最近一次插盘记录（IPC 展示用）。
@@ -384,6 +405,8 @@ struct ActiveRun {
     /// 计划/实际输出位置（启动前由 controller 写入）。
     destination: Option<String>,
     cancel_requested: bool,
+    /// 已收到弹盘或换盘事件，旧任务收尾不得再碰新盘。
+    media_changed: bool,
     phase: String,
     percent: f64,
     message: String,
@@ -465,6 +488,7 @@ impl OnceProgress {
 
 #[derive(Debug, Default)]
 struct HeadlessInner {
+    trigger_state: TriggerState,
     /// 应用退出闸门：置位后不再接受等待/排队/启动，监视线程不再弹仓。
     shutdown: bool,
     /// 世代号：只作为单调 id（每盘等待/活动用各自世代校验，互不影响）。
@@ -474,10 +498,13 @@ struct HeadlessInner {
     startup_scan: Option<StartupScan>,
     /// 已到期但等待活动槽位的 FIFO 队列。
     queue: VecDeque<QueuedRun>,
+    reviews: BTreeMap<char, review::WaitingReview>,
     /// 活动任务（每盘最多一个；最多 `maxConcurrent` 个）。
     active: BTreeMap<char, ActiveRun>,
     once: Option<OnceRun>,
     last_insert: Option<LastInsert>,
+    /// 其它光驱插盘不应改变显式 run_now 的介质类型，或使未完成的 CD 复核丢失。
+    inserts: BTreeMap<char, LastInsert>,
     /// 插入时类型未识别（None/Unknown）的光驱：第一次补全类型的 `Updated` 只补发一次触发。
     unresolved_inserts: BTreeSet<char>,
     last_result: Option<HeadlessRunResultDto>,
@@ -490,6 +517,7 @@ struct HeadlessInner {
 /// 状态快照（锁外组装 DTO，避免长时间持锁）。
 #[derive(Debug, Clone)]
 pub(crate) struct HeadlessSnapshot {
+    pub trigger_state: TriggerState,
     pub phase: String,
     pub message: String,
     pub active: bool,
@@ -505,12 +533,13 @@ pub(crate) struct HeadlessSnapshot {
     pub active_runs: Vec<HeadlessActiveRunDto>,
     pub queued_drives: Vec<HeadlessQueuedDriveDto>,
     pub pending_drives: Vec<HeadlessPendingDriveDto>,
+    // 只在锁外复制可能很大的标题表。
+    pub reviews: Vec<Arc<HeadlessReviewDto>>,
 }
 
 /// 取消命令/退出路径需要的活动任务信息。
 #[derive(Debug, Clone)]
 pub(crate) struct ActiveRunInfo {
-    pub generation: u64,
     pub drive: char,
     pub mode: RunKind,
     pub job_id: Option<String>,
@@ -519,7 +548,6 @@ pub(crate) struct ActiveRunInfo {
 impl ActiveRunInfo {
     fn from_active(active: &ActiveRun) -> Self {
         Self {
-            generation: active.generation,
             drive: active.drive,
             mode: active.mode,
             job_id: active.job_id.clone(),
@@ -530,6 +558,7 @@ impl ActiveRunInfo {
 pub(crate) struct CancelledWork {
     pub(crate) pending: usize,
     pub(crate) queued: usize,
+    pub(crate) reviews: usize,
     pub(crate) startup_scan: bool,
     pub(crate) actives: Vec<ActiveRunInfo>,
 }
@@ -554,6 +583,14 @@ pub struct HeadlessDaemonState {
 }
 
 impl HeadlessDaemonState {
+    pub(crate) fn set_watcher_state(&self, automatic: bool, available: bool) {
+        self.lock().trigger_state = match (automatic, available) {
+            (false, _) => TriggerState::Disabled,
+            (true, true) => TriggerState::Ready,
+            (true, false) => TriggerState::Unavailable,
+        };
+    }
+
     fn lock(&self) -> MutexGuard<'_, HeadlessInner> {
         self.inner
             .lock()
@@ -663,12 +700,15 @@ impl HeadlessDaemonState {
         label: Option<String>,
         at: String,
     ) {
-        self.lock().last_insert = Some(LastInsert {
+        let mut inner = self.lock();
+        let insert = LastInsert {
             drive: drive_key(drive),
             kind,
             label,
             at,
-        });
+        };
+        inner.inserts.insert(insert.drive, insert.clone());
+        inner.last_insert = Some(insert);
     }
 
     pub(crate) fn last_insert(&self) -> Option<LastInsert> {
@@ -677,16 +717,20 @@ impl HeadlessDaemonState {
 
     pub(crate) fn last_insert_kind(&self, drive: char) -> Option<DiscKind> {
         self.lock()
-            .last_insert
-            .as_ref()
-            .filter(|last| last.drive == drive_key(drive))
+            .inserts
+            .get(&drive_key(drive))
             .map(|last| last.kind)
+    }
+
+    fn insert_for_drive(&self, drive: char) -> Option<LastInsert> {
+        self.lock().inserts.get(&drive_key(drive)).cloned()
     }
 
     /// 仅当最近插盘记录属于该光驱时清掉（弹盘时调用；不影响其它光驱的记录）。
     pub(crate) fn clear_last_insert_for_drive(&self, drive: char) {
         let drive = drive_key(drive);
         let mut inner = self.lock();
+        inner.inserts.remove(&drive);
         if inner
             .last_insert
             .as_ref()
@@ -762,8 +806,14 @@ impl HeadlessDaemonState {
     ) -> bool {
         let drive = drive_key(drive);
         let mut inner = self.lock();
+        review::expire_locked(&mut inner);
         if inner.shutdown
             || inner.active.contains_key(&drive)
+            || inner.reviews.contains_key(&drive)
+            || inner
+                .queue
+                .iter()
+                .any(|entry| entry.plan.drive == drive && entry.plan.selection.is_some())
             || ((startup_generation.is_some() || inner.once.is_some())
                 && (inner.pending.contains_key(&drive)
                     || inner.queue.iter().any(|queued| queued.plan.drive == drive)))
@@ -821,21 +871,61 @@ impl HeadlessDaemonState {
             .map(|pending| remaining_seconds(pending.due_at))
     }
 
-    /// 保存设置时取消已识别盘的延迟任务；启动扫描会自行读取最新设置。
-    pub(crate) fn cancel_pending(&self) -> bool {
+    /// 全局设置变化沿用原有的倒计时取消行为。仅修改光驱策略时，保留其它盘的工作。
+    fn settings_changed(
+        &self,
+        before: &HeadlessSettings,
+        after: &HeadlessSettings,
+        lookup: impl Fn(char) -> String,
+    ) -> bool {
+        let mut previous = before.clone();
+        previous.drive_policies.clone_from(&after.drive_policies);
+        let reset_delays = &previous != after;
+        let (generation, drives) = {
+            let inner = self.lock();
+            let drives: BTreeSet<_> = inner
+                .pending
+                .keys()
+                .copied()
+                .chain(inner.queue.iter().map(|entry| entry.plan.drive))
+                .chain(inner.reviews.keys().copied())
+                .collect();
+            (inner.generation, drives)
+        };
+        // 不在状态锁内查询设备；查询期间新登记的计划由各自的启动前复核负责。
+        let changed: BTreeMap<_, _> = drives
+            .into_iter()
+            .filter_map(|drive| {
+                policy::changed_policy(before, after, drive, &lookup).map(|change| (drive, change))
+            })
+            .collect();
+        let affected = |drive: char, run: RunKind| {
+            changed
+                .get(&drive)
+                .is_some_and(|(old, new)| old.for_task(run) != new.for_task(run))
+        };
         let mut inner = self.lock();
-        if inner.pending.is_empty() {
-            return false;
+        let once = inner.once.is_some();
+        let keep = |plan: &controller::RunPlan| {
+            plan.generation > generation
+                || (!affected(plan.drive, plan.run)
+                    && controller::check_permissions(after, plan, once).is_ok())
+        };
+        let count = inner.pending.len() + inner.queue.len() + inner.reviews.len();
+        inner.pending.retain(|drive, pending| {
+            pending.generation > generation || (!reset_delays && !affected(*drive, pending.mode))
+        });
+        inner.queue.retain(|entry| keep(&entry.plan));
+        inner.reviews.retain(|_, item| keep(&item.plan));
+        let removed = count != inner.pending.len() + inner.queue.len() + inner.reviews.len();
+        if removed {
+            mark_cancelled_summary_locked(&mut inner, "设置已变更，已移除受影响的待处理任务");
         }
-        inner.pending.clear();
-        mark_cancelled_summary_locked(
-            &mut inner,
-            "等待中的 Headless 自动任务已取消（尚未启动任何任务）",
-        );
-        true
+        removed
     }
 
     /// 只取消指定光驱的等待计划（其它光驱的等待保持不变）。
+    #[cfg(test)]
     pub(crate) fn cancel_pending_for_drive(&self, drive: char) -> bool {
         let drive = drive_key(drive);
         let mut inner = self.lock();
@@ -854,6 +944,10 @@ impl HeadlessDaemonState {
 
     /// 在同一把锁内处理扫描、等待、队列和活动槽，避免取消与补位同时漏掉同一个计划。
     pub(crate) fn cancel_work(&self, target: Option<char>) -> CancelledWork {
+        self.cancel_matching(target, false)
+    }
+
+    fn cancel_matching(&self, target: Option<char>, media_changed: bool) -> CancelledWork {
         let target = target.map(drive_key);
         let matches_drive = |drive: char| target.is_none_or(|target| target == drive);
         let mut inner = self.lock();
@@ -869,18 +963,24 @@ impl HeadlessDaemonState {
         inner.pending.retain(|drive, _| !matches_drive(*drive));
         let pending = pending_before - inner.pending.len();
         let queue_before = inner.queue.len();
-        inner.queue.retain(|queued| !matches_drive(queued.plan.drive));
+        inner
+            .queue
+            .retain(|queued| !matches_drive(queued.plan.drive));
         let queued = queue_before - inner.queue.len();
+        let reviews_before = inner.reviews.len();
+        inner.reviews.retain(|drive, _| !matches_drive(*drive));
+        let reviews = reviews_before - inner.reviews.len();
         let actives: Vec<_> = inner
             .active
             .values_mut()
             .filter(|active| matches_drive(active.drive))
             .map(|active| {
                 active.request_cancel();
+                active.media_changed |= media_changed;
                 ActiveRunInfo::from_active(active)
             })
             .collect();
-        if startup_scan || pending > 0 || queued > 0 {
+        if startup_scan || pending > 0 || queued > 0 || reviews > 0 {
             mark_cancelled_summary_locked(&mut inner, "等待或排队中的 Headless 工作已取消");
         } else if !actives.is_empty() {
             refresh_summary_locked(&mut inner);
@@ -888,6 +988,7 @@ impl HeadlessDaemonState {
         CancelledWork {
             pending,
             queued,
+            reviews,
             startup_scan,
             actives,
         }
@@ -915,14 +1016,7 @@ impl HeadlessDaemonState {
         inner.phase = "failed".to_string();
         inner.message = message.clone();
         inner.last_error = Some(message.clone());
-        push_event_locked(
-            &mut inner,
-            "error",
-            "failed",
-            message,
-            Some(drive),
-            None,
-        );
+        push_event_locked(&mut inner, "error", "failed", message, Some(drive), None);
         refresh_summary_locked(&mut inner);
     }
 
@@ -952,15 +1046,22 @@ impl HeadlessDaemonState {
             None => false,
         };
         let max_concurrent = settings.effective_max_concurrent() as usize;
-        if waiting_for_manual || inner.active.len() >= max_concurrent {
+        // 释放活动槽和补位分两次持锁。此时到期的新任务仍须排在旧任务之后。
+        let older_ready = inner
+            .queue
+            .iter()
+            .any(|entry| !inner.active.contains_key(&entry.plan.drive));
+        if waiting_for_manual || inner.active.len() >= max_concurrent || older_ready {
             // 同一光驱不得重复排队（防御性去重）。
             inner.queue.retain(|queued| queued.plan.drive != drive);
             inner.queue.push_back(QueuedRun { plan, settings });
             refresh_summary_locked(&mut inner);
             let reason = if waiting_for_manual {
                 "同盘手动任务正在启动".to_string()
-            } else {
+            } else if inner.active.len() >= max_concurrent {
                 format!("活动槽位已满（{max_concurrent}）")
+            } else {
+                "正在等待前序任务补位".to_string()
             };
             push_event_locked(
                 &mut inner,
@@ -991,6 +1092,17 @@ impl HeadlessDaemonState {
         if inner.shutdown {
             return Err("[HEADLESS_BUSY] 应用正在退出：不再接受新的 Headless 任务".to_string());
         }
+        review::expire_locked(&mut inner);
+        if inner.reviews.contains_key(&drive) {
+            return Err("[HEADLESS_REVIEW_PENDING] 该光驱已有待选片任务，请先选片或忽略".into());
+        }
+        if inner
+            .queue
+            .iter()
+            .any(|item| item.plan.drive == drive && item.plan.selection.is_some())
+        {
+            return Err("[HEADLESS_BUSY] 该光驱已有确认选片的任务在排队".into());
+        }
         if inner.active.contains_key(&drive) {
             return Err(format!(
                 "[HEADLESS_BUSY] 光驱 {} 已有 Headless 活动任务",
@@ -998,7 +1110,14 @@ impl HeadlessDaemonState {
             ));
         }
         let max_concurrent = max_concurrent.clamp(1, config::MAX_CONCURRENT) as usize;
-        if inner.active.len() >= max_concurrent {
+        let reserved = inner
+            .queue
+            .iter()
+            .filter(|entry| {
+                entry.plan.drive != drive && !inner.active.contains_key(&entry.plan.drive)
+            })
+            .count();
+        if inner.active.len() + reserved >= max_concurrent {
             return Err(format!(
                 "[HEADLESS_BUSY] 已达到最大并发数 {max_concurrent}：请等待其它任务完成或先取消"
             ));
@@ -1147,6 +1266,28 @@ impl HeadlessDaemonState {
             .any(|active| active.generation == generation && active.cancel_requested)
     }
 
+    fn can_start(&self, plan: &controller::RunPlan) -> bool {
+        let inner = self.lock();
+        !inner.shutdown
+            && inner
+                .active
+                .get(&drive_key(plan.drive))
+                .is_some_and(|active| {
+                    active.generation == plan.generation
+                        && !active.cancel_requested
+                        && active.job_id.is_none()
+                })
+    }
+
+    fn can_eject(&self, plan: &controller::RunPlan) -> bool {
+        let inner = self.lock();
+        !inner.shutdown
+            && inner
+                .active
+                .get(&drive_key(plan.drive))
+                .is_some_and(|active| active.generation == plan.generation && !active.media_changed)
+    }
+
     /// 指定光驱的活动任务信息。
     pub(crate) fn active_info_for_drive(&self, drive: char) -> Option<ActiveRunInfo> {
         self.lock()
@@ -1168,25 +1309,6 @@ impl HeadlessDaemonState {
     #[cfg(test)]
     pub(crate) fn remove_active_for_test(&self, drive: char) -> bool {
         self.lock().active.remove(&drive_key(drive)).is_some()
-    }
-
-    /// 移除该光驱的 FIFO 队列条目（弹盘/重新插入/取消）。
-    pub(crate) fn remove_queued_for_drive(&self, drive: char) -> bool {
-        let drive = drive_key(drive);
-        let mut inner = self.lock();
-        let before = inner.queue.len();
-        inner.queue.retain(|queued| queued.plan.drive != drive);
-        let removed = inner.queue.len() != before;
-        if removed {
-            mark_cancelled_summary_locked(
-                &mut inner,
-                &format!(
-                    "光驱 {} 排队中的 Headless 任务已取消",
-                    format_drive_display(drive)
-                ),
-            );
-        }
-        removed
     }
 
     /// 终态收尾：写最近结果/错误并释放活动槽位。
@@ -1214,10 +1336,11 @@ impl HeadlessDaemonState {
         let (terminal_phase, level) = match result.outcome.as_str() {
             "success" if result.eject_error.is_some() => ("completed", "warn"),
             "success" => ("completed", "info"),
+            "skipped" => ("skipped", "info"),
             "cancelled" => ("cancelled", "warn"),
             _ => ("failed", "error"),
         };
-        inner.last_error = if result.outcome == "success" {
+        inner.last_error = if matches!(result.outcome.as_str(), "success" | "skipped") {
             result.eject_error.clone()
         } else {
             Some(result.message.clone())
@@ -1244,6 +1367,7 @@ impl HeadlessDaemonState {
             && inner.pending.is_empty()
             && inner.startup_scan.is_none()
             && inner.queue.is_empty()
+            && inner.reviews.is_empty()
         {
             inner.phase = "skipped".to_string();
             inner.message = reason.clone();
@@ -1277,6 +1401,7 @@ impl HeadlessDaemonState {
         inner.pending.clear();
         inner.startup_scan = None;
         inner.queue.clear();
+        inner.reviews.clear();
         inner.generation = inner.generation.wrapping_add(1);
         let actives: Vec<ActiveRunInfo> = inner
             .active
@@ -1295,7 +1420,8 @@ impl HeadlessDaemonState {
 
     /// 组装状态快照（锁内只做内存拷贝）。
     pub(crate) fn snapshot(&self) -> HeadlessSnapshot {
-        let inner = self.lock();
+        let mut inner = self.lock();
+        review::expire_locked(&mut inner);
         let active_runs: Vec<HeadlessActiveRunDto> = inner
             .active
             .values()
@@ -1332,12 +1458,18 @@ impl HeadlessDaemonState {
             .pending
             .values()
             .map(|pending| remaining_seconds(pending.due_at))
-            .chain(inner.startup_scan.iter().map(|scan| remaining_seconds(scan.due_at)))
+            .chain(
+                inner
+                    .startup_scan
+                    .iter()
+                    .map(|scan| remaining_seconds(scan.due_at)),
+            )
             .min();
 
         let first_active = inner.active.values().next();
         let first_pending = inner.pending.values().next();
         let first_queued = inner.queue.front();
+        let first_review = inner.reviews.keys().next().copied();
         let startup_message = inner
             .startup_scan
             .as_ref()
@@ -1346,11 +1478,13 @@ impl HeadlessDaemonState {
         let drive = first_active
             .map(|active| active.drive)
             .or_else(|| first_pending.map(|pending| pending.drive))
-            .or_else(|| first_queued.map(|queued| queued.plan.drive));
+            .or_else(|| first_queued.map(|queued| queued.plan.drive))
+            .or(first_review);
         let mode = first_active
             .map(|active| active.mode)
             .or_else(|| first_pending.map(|pending| pending.mode))
-            .or_else(|| first_queued.map(|queued| queued.plan.run));
+            .or_else(|| first_queued.map(|queued| queued.plan.run))
+            .or_else(|| first_review.map(|_| RunKind::Mkv));
         let job_id = first_active.and_then(|active| active.job_id.clone());
         let destination = first_active
             .and_then(|active| active.destination.clone())
@@ -1361,6 +1495,7 @@ impl HeadlessDaemonState {
                     .and_then(|result| result.destination.clone())
             });
         HeadlessSnapshot {
+            trigger_state: inner.trigger_state,
             phase: if inner.phase.is_empty() {
                 "idle".to_string()
             } else {
@@ -1386,6 +1521,11 @@ impl HeadlessDaemonState {
             active_runs,
             queued_drives,
             pending_drives,
+            reviews: inner
+                .reviews
+                .values()
+                .map(|review| Arc::clone(&review.dto))
+                .collect(),
         }
     }
 }
@@ -1414,6 +1554,7 @@ fn insert_active_locked(inner: &mut HeadlessInner, plan: &controller::RunPlan) {
             job_id: None,
             destination: None,
             cancel_requested: false,
+            media_changed: false,
             phase: "starting".to_string(),
             percent: 0.0,
             message: format!(
@@ -1431,6 +1572,7 @@ fn mark_cancelled_summary_locked(inner: &mut HeadlessInner, message: &str) {
         && inner.pending.is_empty()
         && inner.startup_scan.is_none()
         && inner.queue.is_empty()
+        && inner.reviews.is_empty()
     {
         inner.phase = "idle".to_string();
         inner.message = message.to_string();
@@ -1507,6 +1649,12 @@ fn refresh_summary_locked(inner: &mut HeadlessInner) {
             format_drive_display(queued.plan.drive),
             queued.plan.run.label_zh()
         );
+    } else if !inner.reviews.is_empty() {
+        inner.phase = "review".to_string();
+        inner.message = format!(
+            "{} 个光驱等待人工选片，请选择标题或忽略本次抓取",
+            inner.reviews.len()
+        );
     }
 }
 
@@ -1543,7 +1691,9 @@ pub(crate) fn now_iso() -> String {
 
 fn status_dto(loaded: &config::LoadedSettings, snapshot: HeadlessSnapshot) -> HeadlessStatusDto {
     HeadlessStatusDto {
+        trigger_state: snapshot.trigger_state,
         settings: loaded.settings.clone(),
+        settings_revision: config::settings_revision(&loaded.settings),
         settings_path: loaded.path.display().to_string(),
         warning: loaded.warning.clone(),
         phase: snapshot.phase,
@@ -1567,6 +1717,11 @@ fn status_dto(loaded: &config::LoadedSettings, snapshot: HeadlessSnapshot) -> He
         active_runs: snapshot.active_runs,
         queued_drives: snapshot.queued_drives,
         pending_drives: snapshot.pending_drives,
+        reviews: snapshot
+            .reviews
+            .into_iter()
+            .map(Arc::unwrap_or_clone)
+            .collect(),
     }
 }
 
@@ -1587,7 +1742,7 @@ pub fn on_disc_updated(runtime: &Arc<EngineRuntime>, event: &DiscChangeEvent) {
     controller::on_disc_updated(runtime, event);
 }
 
-/// watcher 弹盘回调入口：只取消该光驱的等待/排队/活动任务，并清理该光驱记录。
+/// watcher 弹盘回调入口：作废该光驱的待选片请求、等待、排队和活动任务，并清理插盘记录。
 pub fn on_disc_ejected(runtime: &Arc<EngineRuntime>, event: &DiscChangeEvent) {
     controller::on_disc_ejected(runtime, event);
 }
@@ -1639,7 +1794,8 @@ pub fn headless_settings_get(runtime: &Arc<EngineRuntime>) -> Result<HeadlessSta
 
 /// 保存 Headless 设置（整体替换）。
 ///
-/// - 保存会取消已识别盘的延迟倒计时。活动任务继续运行，队列按新并发设置补位，
+/// - 保存全局设置会取消已识别盘的延迟倒计时。单独修改光驱策略只取消受影响的待处理任务。
+///   活动任务继续运行，队列按新并发设置补位，
 ///   启动扫描和后续触发使用新设置。
 /// - `mode` / `mkvScope` / `cdAudioMode` / `webhookUrl` 非法或输出目录为相对路径
 ///   → `[HEADLESS_INVALID]`；数值越界按字段钳制并在 `warning` 中说明。
@@ -1649,21 +1805,37 @@ pub fn headless_settings_set(
     runtime: &Arc<EngineRuntime>,
     settings: HeadlessSettings,
 ) -> Result<HeadlessStatusDto, String> {
+    headless_settings_set_checked(runtime, settings, None, false)
+}
+
+/// Save the complete settings snapshot. Older WebUI clients omit the per-drive
+/// map, so merge that field from disk while holding the writer lock.
+pub fn headless_settings_set_checked(
+    runtime: &Arc<EngineRuntime>,
+    settings: HeadlessSettings,
+    expected_revision: Option<&str>,
+    preserve_policies: bool,
+) -> Result<HeadlessStatusDto, String> {
     let env = ProbeEnv::from_process();
-    let mut loaded = config::save_settings(&env, &settings)?;
+    let (previous, mut loaded) =
+        config::save_settings_checked(&env, &settings, expected_revision, preserve_policies)?;
     let state = &runtime.headless;
-    if state.cancel_pending() {
+    if state.settings_changed(
+        &previous,
+        &loaded.settings,
+        crate::commands::drive_policy_key,
+    ) {
         state.record_event(
             "warn",
             "cancelling",
-            "设置已保存：等待中的自动任务已取消（下次触发使用新设置）".to_string(),
+            "设置已保存，已取消受影响的等待、排队或待选片任务".to_string(),
             None,
             None,
         );
-        logging::record_info(
-            "headless",
-            "Headless 设置已保存：等待中的自动任务已取消（尚未启动任何任务）",
-        );
+        logging::record_info("headless", "Headless 设置已保存，已取消受影响的待处理任务");
+    }
+    if loaded.settings.effective_max_concurrent() > previous.effective_max_concurrent() {
+        controller::dispatch_queued_runs(runtime, state, &loaded.settings);
     }
     if let Some(shell_warning) = runtime
         .host_hooks
@@ -1696,10 +1868,20 @@ pub fn headless_run_now(
     controller::run_now(runtime, drive.as_deref())
 }
 
+/// 提交待确认光盘的显式标题编号。`None` 表示忽略本次抓取，空列表无效。
+pub fn headless_resolve_review(
+    runtime: &Arc<EngineRuntime>,
+    review_id: String,
+    title_ids: Option<Vec<u32>>,
+) -> Result<HeadlessStatusDto, String> {
+    controller::resolve_review(runtime, &review_id, title_ids)?;
+    Ok(status_for_runtime(runtime))
+}
+
 /// 取消 Headless 自动任务（V2：可选 `drive`）。
 ///
-/// - `drive = None`：取消启动扫描和所有等待/排队/活动任务；
-/// - `drive = Some("F")`：取消光驱 `F` 的等待/排队/活动任务，并将其排除在当前启动扫描之外。
+/// - `drive = None`：取消启动扫描和所有等待、待选片、排队及活动任务；
+/// - `drive = Some("F")`：取消光驱 `F` 的上述工作，并将其排除在当前启动扫描之外。
 ///
 /// 没有匹配任务 → `[HEADLESS_NO_ACTIVE_JOB]`。
 pub fn headless_cancel(

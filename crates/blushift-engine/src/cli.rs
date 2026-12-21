@@ -103,10 +103,19 @@ pub fn run_with_stdin<I: IntoIterator<Item = String>>(
             }
         }
         Some("drives") => run_drives(program_name, &args[1..]),
+        Some("history") => run_history(program_name, &args[1..]),
         Some("disc") => disc::run(program_name, &args[1..]),
         Some("cd") => run_cd(program_name, &args[1..], stdin),
         Some(group @ ("ps" | "ps3")) => playstation::run(program_name, group, &args[1..], stdin),
         Some("chapter") => run_chapter(program_name, args, context, stdin),
+        Some("split") => core_cli::split_with(&args[1..], context, stdin, |result| {
+            crate::capture_history::finish_split(
+                &result.job_id,
+                &result.source_mkv,
+                &result.output_dir,
+                &result.outputs,
+            );
+        }),
         Some("config") if group_help_requested(&args[1..]) => {
             core_cli::run(&["config".to_string(), "--help".to_string()], context)
         }
@@ -202,6 +211,7 @@ pub fn help_text(program_name: &str) -> String {
          \x20\x20\x20\x20\x20\x20[--bind local|lan|public] [--port 端口] [--web-dir 目录] [--no-webui]\n\
          \x20\x20\x20\x20\x20\x20[--log-file 路径] [--verbose]\n\
          {program_name} drives [--json]\n\
+         {program_name} history [--json]\n\
          {disc_usage}\
          {program_name} cd probe --drive <D|/dev/sr0> [--json]\n\
          {program_name} {CD_RIP_USAGE}\n\
@@ -236,7 +246,7 @@ pub fn help_text(program_name: &str) -> String {
          - `{program_name} ps3 probe` 只读探测，`ps3 run` 支持备份、解密和导出。预演不读光驱、不写输出。\n\
          - `{program_name} chapter ocr` 只返回候选。用 `chapter ocr-status` 查看 Paddle 状态。\n\
          - `{program_name} chapter ai-models` 查询可用模型，`chapter ai-ocr` 将单张截图发给指定服务识别，可能计费。\n\
-         - `{program_name} chapter review` 按 MPLS 时间合并多张 `--image` 截图，返回原图路径和待核对候选，不写文件。\n"
+         - `{program_name} chapter review` 按 MPLS 或 MKV 章点合并多张 `--image` 截图，返回原图路径和待核对候选，不写文件。\n"
     );
     let anchor = "- 不提供 GUI 专属功能";
     if let Some(index) = text.find(anchor) {
@@ -248,6 +258,76 @@ pub fn help_text(program_name: &str) -> String {
         text.push_str(&note);
     }
     text
+}
+
+fn run_history(program: &str, args: &[String]) -> CliOutcome {
+    let json_mode = args_json_mode(args);
+    if args.iter().any(|a| matches!(a.as_str(), "--help" | "-h")) {
+        return CliOutcome::ok(format!(
+            "{program} history [--json]\n查看本机最近的抓取记录。不会读取光驱或打开输出文件。\n"
+        ));
+    }
+    if args.len() > 1 || args.first().is_some_and(|a| a != "--json") {
+        return usage_error(program, "history", json_mode, "只支持一次 --json");
+    }
+    match crate::capture_history::list() {
+        Ok(records) if json_mode => CliOutcome::ok(pretty_json(&json!({
+            "ok":true, "command":"history", "schema_version":REPORT_SCHEMA_VERSION, "records":records,
+        }))),
+        Ok(records) => {
+            use std::fmt::Write as _;
+            let mut text = format!("抓取记录（{}）\n", records.len());
+            for row in records {
+                let _ = writeln!(
+                    text,
+                    "{}  {}  {}  {}  {}  {}",
+                    row.finished_at,
+                    row.drive.as_deref().unwrap_or("-"),
+                    row.mode,
+                    row.outcome,
+                    row.name,
+                    row.destination.as_deref().unwrap_or("-")
+                );
+            }
+            CliOutcome::ok(text)
+        }
+        Err(error) => command_failure(program, "history", json_mode, EXIT_SOURCE, &error),
+    }
+}
+
+fn scan_chapters(
+    source: &str,
+    mpls: Option<&str>,
+) -> Result<crate::chapter_menu::ChapterScanDto, String> {
+    let source = source.trim();
+    let local = source
+        .get(..5)
+        .filter(|p| p.eq_ignore_ascii_case("file:"))
+        .map_or(source, |_| source[5..].trim());
+    let path = std::path::Path::new(local);
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("mkv"))
+    {
+        return core_cli::scan_chapters(source, mpls);
+    }
+    if mpls.is_some() {
+        return Err("[CLI_INVALID_ARGUMENT] MKV 内嵌章节不接受 --mpls".into());
+    }
+    let absolute = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| format!("[CHAPTER_IO_FAILED] {e}"))?
+            .join(path)
+    };
+    crate::chapter_menu::chapter_scan(
+        absolute
+            .into_os_string()
+            .into_string()
+            .map_err(|_| "[MKV_INPUT_INVALID] 请使用 UTF-8 路径")?,
+        None,
+    )
 }
 
 fn run_chapter(
@@ -271,7 +351,24 @@ fn run_chapter(
             chapter_ai::run(program_name, name, &options[1..], stdin)
         }
         Some("review") => chapter_review::run(program_name, &options[1..]),
-        Some("scan" | "apply") => core_cli::run_with_stdin(args, context, stdin),
+        Some("scan") => core_cli::chapter_scan_with(
+            &options[1..],
+            program_name,
+            scan_chapters,
+            "也支持读取本机 MKV 的内嵌章节和章名。读取 MKV 时省略 --mpls。\n",
+        ),
+        Some("apply") => {
+            core_cli::chapter_apply_with(&options[1..], context, stdin, |path, chapters, env| {
+                crate::capture_history::track_chapter_edit(path, || {
+                    blushift_core::chapter::apply::apply_chapters(
+                        path,
+                        chapters,
+                        env,
+                        &blushift_core::chapter::SystemCommandRunner,
+                    )
+                })
+            })
+        }
         other => {
             let command = other
                 .filter(|name| !name.starts_with('-'))
@@ -851,6 +948,7 @@ mod tests {
             "serve",
             "daemon",
             "drives",
+            "history",
             "cd probe",
             "probe --source",
             "--version",
@@ -896,6 +994,7 @@ mod tests {
             &["cd", "--help"][..],
             &["cd", "probe", "--help"][..],
             &["drives", "--help"][..],
+            &["history", "--help"][..],
         ] {
             let outcome = run(&context, args);
             assert_eq!(outcome.exit_code, EXIT_OK, "{args:?} → {}", outcome.stderr);
@@ -1028,6 +1127,7 @@ mod tests {
     fn drives_formatting_helpers_are_offline_and_structured() {
         let drives = vec![
             DriveSummary {
+                policy_key: "slot:F".into(),
                 drive: "F".to_string(),
                 identity: None,
                 ready: true,
@@ -1035,6 +1135,7 @@ mod tests {
                 label: Some("MOVIE".to_string()),
             },
             DriveSummary {
+                policy_key: "slot:G".into(),
                 drive: "G".to_string(),
                 identity: None,
                 ready: false,

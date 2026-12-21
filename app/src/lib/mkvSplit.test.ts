@@ -36,6 +36,7 @@ import {
   formatSplitFileName,
   formatSplitFileNameWithTitle,
   formatSplitTimestamp,
+  guideEpisodeRange,
   matchOnlineEpisodeTitles,
   mkvSplitErrorCode,
   parentDirOfPath,
@@ -45,6 +46,7 @@ import {
   sanitizeFileStem,
   stemOfMkvPath,
   suggestAnimeChapterStride,
+  suggestGuideChapterCuts,
   validateSplitPlan,
 } from "./mkvSplit.ts";
 import type {
@@ -1420,7 +1422,57 @@ includes(
 includes("提示：no-op", describeMkvSplitError("[MKV_SPLIT_NOOP] x"), "没有实际效果");
 includes("提示：取消", describeMkvSplitError("[MKV_SPLIT_CANCELLED] x"), "已取消");
 includes("提示：失败", describeMkvSplitError("[MKVMERGE_FAILED] x"), "磁盘空间");
+includes("提示：不支持拆分的轨道", describeMkvSplitError("[MKV_SPLIT_UNSUPPORTED_TRACK] x"), "章节导航");
 includes("提示：运行中", describeMkvSplitError("[MKV_SPLIT_RUNNING] x"), "已有分割任务");
+
+// 连播盘表仅给出集号范围，时间轴仍由原始章点决定。
+{
+  const guide = { titleId: 0, kind: "Episode", name: "连续播放", season: 2, episode: 5, endEpisode: 7, chapterNames: [] };
+  eq("盘表提供季、起始集和结束集", guideEpisodeRange(guide), { season: 2, episode: 5, endEpisode: 7, count: 3 });
+  eq("特别篇允许第 0 季", guideEpisodeRange({ ...guide, season: 0 })?.season, 0);
+  eq("无盘表时无建议", guideEpisodeRange(null), null);
+  for (const change of [
+    { kind: "MainMovie" }, { kind: "Bonus" }, { season: null }, { season: -1 }, { season: 10000 },
+    { episode: 0 }, { episode: 1.5 }, { episode: null }, { endEpisode: 4 }, { endEpisode: 5 },
+    { endEpisode: null }, { endEpisode: NaN }, { endEpisode: 270 }, { episode: 9998, endEpisode: 10000 },
+  ]) {
+    const wrong = { ...guide, ...change };
+    check("单集、花絮、无效范围不猜集号或切点",
+      guideEpisodeRange(wrong) === null && suggestGuideChapterCuts(animeScan, wrong) === null);
+  }
+  eq("按确认的 3 集范围定位实际章点", suggestGuideChapterCuts(animeScan, guide), [5, 10]);
+  eq("分集可忽略末尾结束标记", suggestGuideChapterCuts(makeAnimeScan({ trailingEndMark: true }), guide), [5, 10]);
+  eq("原始章数冲突不自动裁剪", suggestGuideChapterCuts(animeScan, { ...guide, chapterNames: ["a", "b"] }), null);
+  eq("未命名但完整的盘表允许给出切点", suggestGuideChapterCuts(animeScan, { ...guide, chapterNames: Array(15).fill("") }), [5, 10]);
+  eq("不能整除时不得四舍五入切章", suggestGuideChapterCuts(makeAnimeScan({ chapterCount: 14 }), guide), null);
+  eq("章数少于集数时不给出切点", suggestGuideChapterCuts(makeAnimeScan({ chapterCount: 2 }), guide), null);
+  eq("未知时长保留编号但不建议切点", suggestGuideChapterCuts({ ...animeScan, totalDurationNs: 0 }, guide), null);
+  const checkStarts = (minutes: number[]) => suggestGuideChapterCuts(makeScan({
+    totalDurationNs: 72 * MINUTE, chapters: makeChapterStarts(minutes.map((value) => value * MINUTE)),
+  }), guide);
+  eq("真实章点的时长不合理，拒绝把短花絮当作一集", checkStarts([0, 2, 4, 32, 51, 60]), null);
+  eq("不能用重复章点生成错误分割", checkStarts([0, 2, 24, 24, 48, 50]), null);
+  const mkvPath = "/rips/Series.mkv";
+  const mkv = makeScan({
+    source: mkvPath, playlistPath: mkvPath, timestampSource: "mkv", playlistId: null,
+    embeddedNames: ["", "", "", "", "", ""], totalDurationNs: 72 * MINUTE,
+    chapters: makeChapterStarts([SECOND, 10 * MINUTE, 23 * MINUTE, 36 * MINUTE, 47 * MINUTE, 61 * MINUTE]),
+  });
+  eq("内嵌时间轴只有章节模式", chooseDefaultSplitMode(mkv), "chapters");
+  const cuts = suggestGuideChapterCuts(mkv, guide);
+  eq("真实章点相近但并非精确均分", cuts, [2, 4]);
+  const segments = buildChapterCutPlan(mkv, cuts ?? []);
+  eq("首段包含未标章的片头，其余切点严格使用真实时间", segments.map(({ startNs, endNs }) => [startNs, endNs]),
+    [[0, 23 * MINUTE], [23 * MINUTE, 47 * MINUTE], [47 * MINUTE, null]]);
+  const naming = { preset: "stem_s01e" as const, stem: "Series", startEpisode: 5, season: 2 };
+  const outputs = resolveSplitOutputs(segments, naming);
+  eq("连播集号按用户采用的季和起始集递增", outputs.map((output) => output.fileName),
+    ["Series - S02E05.mkv", "Series - S02E06.mkv", "Series - S02E07.mkv"]);
+  const input = { sourceMkv: mkvPath, outputDir: "/split", totalDurationNs: mkv.totalDurationNs };
+  check("已采用真实章点的计划通过原校验", validateSplitPlan({ ...input, outputs }).valid);
+  const intact = resolveSplitOutputs(buildChapterCutPlan(mkv, []), naming);
+  check("首章不在零点也必须明确切分，避免静默裁掉片头", validateSplitPlan({ ...input, outputs: intact }).needsCut);
+}
 
 /* ─── 输出 ─────────────────────────────────────────────────────────────── */
 

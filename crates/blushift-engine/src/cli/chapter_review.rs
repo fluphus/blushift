@@ -3,7 +3,7 @@ use std::io::{Cursor, Read};
 use std::path::Path;
 
 use blushift_core::chapter::apply::MAX_CHAPTER_START_NS;
-use blushift_core::cli::{chapter_error_code, scan_chapters, schema_command_entry, schema_flag};
+use blushift_core::cli::{chapter_error_code, schema_command_entry, schema_flag};
 use image::{ImageReader, Limits};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -18,7 +18,7 @@ pub(super) const USAGE: &str = "chapter review --source PATH [--mpls ID] --image
 const COMMAND: &str = "chapter review";
 const MAX_PAGES: usize = 32;
 const DESCRIPTION: &str =
-    "按 MPLS 起点合并菜单截图。返回原图路径和待核对的草稿，不生成文件，不写 MKV。";
+    "按 MPLS 或 MKV 内嵌章节的起点合并菜单截图。返回原图路径和待核对的草稿，不生成文件，不写 MKV。";
 const PAGE_START: &str = "指定前一张图的本地第 1 项对应的全片章号（从 1 开始）。全片连续编号无需指定；每页重新编号或后续无编号页请指定。";
 const NEXT_STEP: &str = "对照 pages[].imagePath 核对标题，保留 draft 中的 startNs，另组 {\"chapters\":[{\"name\":\"…\",\"startNs\":0},…]}，通过 stdin 交给 chapter apply --mkv TARGET.mkv --chapters - --dry-run --json。";
 
@@ -39,7 +39,7 @@ pub(super) fn schema(program: &str) -> Value {
                 "--source",
                 true,
                 "path",
-                "与 chapter scan 相同的 MPLS、BDMV 目录或 ISO 来源",
+                "与 chapter scan 相同的 MPLS、BDMV 目录、ISO 或 MKV 来源",
             ),
             schema_flag(
                 "--mpls",
@@ -329,7 +329,7 @@ impl Page {
             self.warnings.push(if self.page_start.is_none() {
                 "未指定本页起始章，不根据前页识别数量推断。请在本图后指定 --page-start。".into()
             } else {
-                "部分候选超出播放列表章数，已保留在 unassigned，请核对编号及 --page-start。".into()
+                "部分候选超出来源章数，已保留在 unassigned，请核对编号及 --page-start。".into()
             });
         }
     }
@@ -413,7 +413,7 @@ fn draft_row(index: usize, start: u64, candidates: &[Evidence]) -> Value {
 }
 
 fn review(source: &str, engine: &str, options: &Options) -> Result<Value, Failure> {
-    let scan = scan_chapters(source, options.mpls.as_deref())
+    let scan = super::scan_chapters(source, options.mpls.as_deref())
         .map_err(|message| (chapter_error_code(&message), message))?;
     let starts: Vec<_> = scan.chapters.iter().map(|mark| mark.start_ns).collect();
     image_ocr::validate_count(starts.len()).map_err(ocr_failure)?;
@@ -422,7 +422,7 @@ fn review(source: &str, engine: &str, options: &Options) -> Result<Value, Failur
     {
         return Err((
             EXIT_SOURCE,
-            "[CHAPTER_REVIEW_INVALID_TIMES] MPLS 时间必须递增且不超过 100 小时".into(),
+            "[CHAPTER_REVIEW_INVALID_TIMES] 章节时间必须递增且不超过 100 小时".into(),
         ));
     }
     if let Some(index) = options
@@ -433,7 +433,7 @@ fn review(source: &str, engine: &str, options: &Options) -> Result<Value, Failur
         return Err((
             EXIT_USAGE,
             format!(
-                "[CLI_INVALID_ARGUMENT] 第 {} 页 --page-start 超过播放列表章数 {}",
+                "[CLI_INVALID_ARGUMENT] 第 {} 页 --page-start 超过来源章数 {}",
                 index + 1,
                 starts.len()
             ),
@@ -463,7 +463,8 @@ fn review(source: &str, engine: &str, options: &Options) -> Result<Value, Failur
         .collect();
     Ok(json!({
         "ok":true, "schema_version":REPORT_SCHEMA_VERSION, "command":COMMAND,
-        "playlistId":scan.playlist_id, "playlistPath":scan.playlist_path, "timestampSource":"mpls",
+        "playlistId":scan.playlist_id, "playlistPath":scan.playlist_path, "timestampSource":scan.timestamp_source,
+        "embeddedNames":scan.embedded_names,
         "chapterCount":draft.len(), "pageCount":pages.len(), "requiresConfirmation":true,
         "missingCount":draft.iter().filter(|item| item["status"] == "missing").count(),
         "conflictCount":draft.iter().filter(|item| item["status"] == "conflict").count(),

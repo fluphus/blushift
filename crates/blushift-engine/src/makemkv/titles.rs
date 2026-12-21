@@ -54,6 +54,8 @@ pub struct DiscTitlesDto {
     pub disc: DiscHeaderDto,
     /// 标题列表（按 title id 升序）。
     pub titles: Vec<DiscTitleDto>,
+    /// Offline suggestions only. Title IDs and the complete title list are preserved.
+    pub guide: crate::disc_guide::DiscGuide,
     /// 盘级假轨道判定记录（含无法归属到标题的记录）。
     pub fake_diagnostics: Vec<FakeDiagnosticDto>,
     /// 盘级相近时长警告，不能用来断言某个标题是假轨。
@@ -412,6 +414,23 @@ pub fn build_titles_dto(
         );
     }
 
+    let mut guide = crate::disc_guide::analyze(
+        media_kind,
+        disc.disc_id.as_deref(),
+        &titles,
+        similar_long_titles.is_some(),
+    );
+    if context.salvaged
+        || context.timed_out
+        || context.kill_unconfirmed
+        || disc
+            .titles_count
+            .is_some_and(|count| count as usize != titles.len())
+    {
+        guide.needs_review = true;
+        guide.strategy = crate::disc_guide::Selection::Review;
+    }
+
     DiscTitlesDto {
         drive: context.drive.map(|letter| letter.to_string()),
         disc_index: context.disc_index,
@@ -429,6 +448,7 @@ pub fn build_titles_dto(
             drive_name: drive_entry.map(|drive| drive.drive_name.clone()),
             has_titles: disc.has_titles(),
         },
+        guide,
         titles,
         fake_diagnostics,
         similar_long_titles,
@@ -569,6 +589,31 @@ mod tests {
     fn build(log: &str, context: &TitlesContext) -> DiscTitlesDto {
         let (disc, parser) = analyze_info_log(log);
         build_titles_dto(&disc, &parser, context)
+    }
+
+    #[test]
+    fn robot_title_attributes_feed_the_same_guide_used_by_automation() {
+        let log = r#"TCOUNT:1
+CINFO:1,6209,"Blu-ray disc"
+TINFO:0,8,0,"41"
+TINFO:0,9,0,"2:18:31"
+TINFO:0,11,0,"42959732736"
+TINFO:0,16,0,"00000.mpls"
+TINFO:0,26,0,"0"
+TINFO:0,27,0,"concert_t00.mkv""#;
+        let mut ctx = context(Some('F'), Some(0), "disc:0");
+        let dto = build(log, &ctx);
+        assert_eq!(dto.guide.recommended_ids, [0]);
+        assert_eq!(dto.guide.matches[0].chapter_names.len(), 41);
+        assert!(!dto.guide.needs_review);
+        assert_eq!(dto.titles[0].segment_map.as_deref(), Some("0"));
+        assert!(
+            build(&log.replace("TCOUNT:1", "TCOUNT:2"), &ctx)
+                .guide
+                .needs_review
+        );
+        ctx.salvaged = true;
+        assert!(build(log, &ctx).guide.needs_review);
     }
 
     #[test]

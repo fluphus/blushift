@@ -115,7 +115,7 @@ crates/blushift-engine/data/PS3-DISC-KEYS.md for provenance and integrity.
 TheDiscDB disc metadata
 -----------------------
 Blushift embeds a compact, filtered index derived from TheDiscDb/data.
-Source: https://github.com/TheDiscDb/data/tree/8d1936589ee01cf62cc008c00b8242cffe45cf8b
+Source: https://github.com/TheDiscDb/data/tree/10dc4000c6bbe14d8c493ec186b5cfecdff9153c
 The data manifest and original license are in
 crates/blushift-engine/data/disc-catalog/. The generator is in tools/disc-catalog/.
 

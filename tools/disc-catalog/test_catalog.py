@@ -165,7 +165,7 @@ class PackagedCatalogTests(unittest.TestCase):
         catalog, index = io.BytesIO(self.catalog), io.BytesIO(self.index)
         self.assertEqual(catalog.readline(), b'{"version":1,"commit":"' + guide.COMMIT.encode() + b'","discs":[\n')
         magic, count = struct.unpack("<8sI", index.read(12))
-        self.assertEqual((magic, count), (b"BSGUIDE1", 7739))
+        self.assertEqual((magic, count), (b"BSGUIDE1", 7871))
         totals = {"discs": count, "titles": 0, "indexed_sizes": 0, "named_chapters": 0,
                   "episode_titles": 0, "named_titles": 0, "titles_with_chapters": 0,
                   "empty_discs": 0, "Blu-ray_discs": 0, "UHD_discs": 0, "DVD_discs": 0}
@@ -210,7 +210,7 @@ class PackagedCatalogTests(unittest.TestCase):
                     totals["named_chapters"] += bool(name)
         self.assertEqual(catalog.read(), b"]}\n")
         self.assertEqual(index.read(), b"")
-        self.assertEqual(totals["titles"], 345067)
+        self.assertEqual(totals["titles"], 352939)
         for key, value in totals.items():
             self.assertEqual(self.manifest["counts"][key], value)
 

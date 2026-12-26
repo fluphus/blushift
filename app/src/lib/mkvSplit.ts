@@ -4,8 +4,7 @@
  * 设计约束（Wave B）：
  * - **纯函数**：无 React / 无 IPC / 无运行时依赖，可直接用
  *   `node app/src/lib/mkvSplit.test.ts` 单测；
- * - **时间只认扫描结果**：切点只来自 `chapter_scan` 的 MPLS 或 MKV 时间轴
- *   （`playitems[]` / `chapters[]`），本模块绝不解析文件名、菜单文案或用户输入时间；
+ * - **扫描时间轴只读**：默认按 PlayItem 或章点拆分，手动切点只影响导出范围；
  * - **不静默丢数据**：短 PlayItem 只做「默认不勾选 + 可一键恢复」；末尾 2s 结束标记只影响
  *   切分边界（避免生成 0 秒鬼集），不删除任何用户可见片段；
  * - **合并不伪造连续**：`mergeWithPrev` 只有在两段时间首尾相接时才合并为一个 range，
@@ -55,11 +54,11 @@ export interface SplitPlanSegment {
   included: boolean;
   /** PlayItem 模式：并入上一个生效输出（OP + Part A + Part B 合成一集）。 */
   mergeWithPrev: boolean;
-  /** 起点（ns，来自扫描时间轴）。 */
+  /** 起点（ns，相对扫描时间轴）。 */
   startNs: number;
-  /** 终点（ns，来自扫描时间轴）；`null` = 到 EOF。 */
+  /** 终点（ns，相对扫描时间轴）；`null` = 到 EOF。 */
   endNs: number | null;
-  /** 时长（ns，来自扫描结果 / 相邻章节起点差）。 */
+  /** 时长（ns）。 */
   durationNs: number;
   /** 来源标签：`00001.m2ts` 或 `第 1–5 章`。 */
   sourceLabel: string;
@@ -104,6 +103,7 @@ export interface BuildMkvSplitRequestInput {
   outputs: readonly ResolvedSplitOutput[];
   totalDurationNs?: number | null;
   overwrite?: boolean;
+  trueHdPreroll?: boolean;
 }
 
 /** `validateSplitPlan` 入参。 */
@@ -823,6 +823,82 @@ export function buildChapterCutPlan(
   return segments;
 }
 
+/* ─── 手动拆分（只编辑计划，不修改扫描数据）─────────────────────────────── */
+
+const SECOND_NS = 1_000_000_000;
+
+/** 先拆分整数秒和小数位，避免浮点秒往返损失最后一位纳秒。 */
+export function parseManualTime(text: string): number | null {
+  const match = /^(?:(\d+):([0-5]\d):([0-5]\d)|(\d+))(?:\.(\d{1,9}))?$/u.exec(text.trim());
+  if (!match) return null;
+  const [, h, m, s, seconds, fraction = ""] = match;
+  const whole = seconds === undefined ? Number(h) * 3600 + Number(m) * 60 + Number(s) : Number(seconds);
+  const ns = whole * SECOND_NS + Number(fraction.padEnd(9, "0"));
+  return Number.isSafeInteger(ns) ? ns : null;
+}
+
+/** 可直接回填编辑框。最少显示毫秒，扫描结果或精确输入的其余有效位全部保留。 */
+export function formatManualTime(ns: number): string {
+  if (!Number.isSafeInteger(ns) || ns < 0) return "—";
+  const fraction = ns % SECOND_NS;
+  const whole = (ns - fraction) / SECOND_NS;
+  const clock = [Math.floor(whole / 3600), Math.floor(whole / 60) % 60, whole % 60]
+    .map((value) => String(value).padStart(2, "0")).join(":");
+  return clock + "." + String(fraction).padStart(9, "0").replace(/0+$/u, "").padEnd(3, "0");
+}
+
+/** 每段只保存起点。移动时保留 ID，名称、勾选及合并状态仍由同一份编辑记录提供。 */
+export interface ManualSplitStart {
+  id: string;
+  startNs: number;
+  included: boolean;
+}
+
+/**
+ * 从当前章节/片段方案起步。没有章节时提供一个待切分的整片，不能直接导出。
+ * 原方案里未覆盖的片头、空隙和片尾显式列为跳过，不能因切换手动模式而丢失或补入。
+ */
+export function manualStartsFromPlan(
+  plan: readonly SplitPlanSegment[], totalNs: number,
+): ManualSplitStart[] {
+  if (!Number.isSafeInteger(totalNs) || totalNs <= 1) return [];
+  if (!plan.length) return [{ id: "manual-start", startNs: 0, included: true }];
+  const starts: ManualSplitStart[] = [];
+  let cursor = 0;
+  for (const { startNs, endNs, id, included } of plan) {
+    const end = endNs ?? totalNs;
+    if (!Number.isSafeInteger(startNs) || !Number.isSafeInteger(end) ||
+        startNs < cursor || end <= startNs || end > totalNs) return [];
+    if (startNs > cursor) starts.push({ id: "gap-" + cursor, startNs: cursor, included: false });
+    starts.push({ id, startNs, included });
+    cursor = end;
+  }
+  if (cursor < totalNs) starts.push({ id: "gap-" + cursor, startNs: cursor, included: false });
+  return starts;
+}
+
+/** 只接受严格递增且在扫描时长内的边界，首段固定从零开始，末段固定到 EOF。 */
+export function buildManualCutPlan(scan: ChapterScanDto, starts: readonly ManualSplitStart[]): SplitPlanSegment[] {
+  const total = scan.totalDurationNs;
+  if (!Number.isSafeInteger(total) || starts[0]?.startNs !== 0) return [];
+  const chapters = effectiveChapterMarks(scan);
+  const segments: SplitPlanSegment[] = [];
+  let chapter = 0;
+  for (const [index, { id, startNs, included }] of starts.entries()) {
+    const endNs = starts[index + 1]?.startNs ?? null;
+    const end = endNs ?? total;
+    if (!Number.isSafeInteger(startNs) || end <= startNs || end > total) return [];
+    const first = chapter;
+    while (chapter < chapters.length && chapters[chapter].startNs < end) chapter++;
+    segments.push({
+      id, startNs, endNs, included, durationNs: end - startNs,
+      mergeWithPrev: false, sourceLabel: tr("片段 {0}", index + 1),
+      chapterCount: chapter - first, autoSkippedReason: null, episodeTitle: null, customFileName: null,
+    });
+  }
+  return segments;
+}
+
 /* ─── 输出解析（过滤 / 合并 / 命名）────────────────────────────────────── */
 
 interface OutputGroup {
@@ -1095,6 +1171,7 @@ export function buildMkvSplitRequest(
     segments,
     totalDurationNs: total,
     overwrite: input.overwrite ?? false,
+    trueHdPreroll: input.trueHdPreroll ?? true,
   };
 }
 
@@ -1111,6 +1188,8 @@ export const MKV_SPLIT_ERROR_HINTS: Readonly<Record<string, string>> = labels({
     "未找到 flac。请在 Windows x64 的运行环境中安装或修复 flac，或将系统安装的 flac 加入 PATH。",
   MKV_SPLIT_AUDIO_FAILED:
     "FLAC 音轨处理失败。请检查源音轨、flac 和可用磁盘空间。",
+  MKV_SPLIT_TRUEHD_FAILED:
+    "无法安全补入 TrueHD 起音。关闭「保留 TrueHD 起音」可按原轨拆分。",
   MKV_SPLIT_SUBTITLE_FAILED:
     "字幕轨重建失败。请检查源字幕的格式和时间戳。",
   MKV_SPLIT_TIMELINE_FAILED:

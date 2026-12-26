@@ -1,6 +1,6 @@
 [package]
 name = "blushift"
-version = "0.2.1"
+version = "0.2.2"
 description = "Blushift - Blu-ray / UHD / DVD playback and ripping, CD audio ripping"
 authors = ["blushift contributors"]
 license = "GPL-3.0-or-later"

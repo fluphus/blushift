@@ -18,6 +18,10 @@ mod pipeline;
 mod sidecar;
 mod subtitles;
 mod timeline;
+mod truehd;
+mod vlc;
+
+pub use vlc::vlc_start_for_mkv;
 
 use std::collections::BTreeSet;
 use std::io::Read;
@@ -171,6 +175,40 @@ pub fn split_track_ids_from_table(table: &[u8]) -> Option<(Vec<usize>, Vec<usize
         .map(|tracks| pipeline::selected(&tracks))
 }
 
+/// Read the three groups from one bounded track table. A_TRUEHD does not
+/// identify whether the stream carries Atmos extensions.
+pub struct SplitTracks {
+    pub flac: Vec<usize>,
+    pub subtitles: Vec<usize>,
+    pub true_hd: Vec<usize>,
+}
+
+impl SplitTracks {
+    fn collect(tracks: &[matroska::Track]) -> Self {
+        let (flac, subtitles) = pipeline::selected(tracks);
+        let true_hd = tracks
+            .iter()
+            .filter(|t| t.true_hd())
+            .map(|t| t.id)
+            .collect();
+        Self {
+            flac,
+            subtitles,
+            true_hd,
+        }
+    }
+
+    pub fn inspect(source: &Path) -> Result<Self, String> {
+        Ok(Self::collect(&matroska::header(source)?.tracks))
+    }
+
+    pub fn from_table(table: &[u8]) -> Option<Self> {
+        matroska::parse_tracks(table)
+            .ok()
+            .map(|tracks| Self::collect(&tracks))
+    }
+}
+
 /// Use only the selected MKVToolNix installation, including the root launcher
 /// on managed Linux. Never search next to a user-supplied movie.
 pub fn mkvextract_for(merge: &Path) -> Option<PathBuf> {
@@ -271,6 +309,12 @@ pub struct SplitSegmentInputDto {
     pub ranges: Vec<SplitRangeInputDto>,
 }
 
+/// Shared by older plans with no field, direct CLI cuts and chapter review.
+/// Only a detected TrueHD track can trigger the extra processing.
+pub const fn default_true_hd_preroll() -> bool {
+    true
+}
+
 /// `chapter_mkv_split` request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -283,6 +327,9 @@ pub struct MkvSplitRequestDto {
     pub total_duration_ns: Option<u64>,
     #[serde(default)]
     pub overwrite: bool,
+    /// Copy the preceding TrueHD restart interval for decoder warm-up only.
+    #[serde(default = "default_true_hd_preroll")]
+    pub true_hd_preroll: bool,
 }
 
 /// One generated segment file.
@@ -300,6 +347,12 @@ pub struct MkvSplitOutputFileDto {
     /// Segment Info from the generated MKV. Older results may only have the plan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub measured_duration_ns: Option<u64>,
+    /// Extra lead-in before the first picture. Omitted on ordinary splits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub true_hd_lead_ns: Option<u64>,
+    /// VLC's seek target, just before the first picture. Do not apply to mpv.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vlc_start_ns: Option<u64>,
 }
 
 /// `chapter_mkv_split` result.
@@ -313,6 +366,9 @@ pub struct MkvSplitResultDto {
     pub tool_source: String,
     pub parts_spec: String,
     pub outputs: Vec<MkvSplitOutputFileDto>,
+    /// Relative entries, in split order. Never counted as an episode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vlc_playlist_path: Option<String>,
     /// Number of separately cut FLAC tracks and rebuilt subtitle tracks.
     #[serde(default)]
     pub flac_track_count: usize,
@@ -375,6 +431,7 @@ pub struct MkvSplitPlan {
     /// Playlist duration hint from the request.
     pub total_duration_ns: Option<u64>,
     pub source_duration_ns: Option<u64>,
+    pub true_hd_preroll: bool,
 }
 
 /// Validate a request and build the `--split parts:` spec using read-only file access.
@@ -561,6 +618,7 @@ pub fn validate_and_build_plan(request: &MkvSplitRequestDto) -> Result<MkvSplitP
         segments: planned_segments,
         parts_spec,
         total_duration_ns: request.total_duration_ns,
+        true_hd_preroll: request.true_hd_preroll,
         source_duration_ns,
     })
 }
@@ -1402,7 +1460,7 @@ fn execute_split(
         .arg("--split")
         .arg(&parts_argument);
     pipeline.configure_split(&mut command, &plan, &staging_dir);
-    if pipeline.active() {
+    if pipeline.analyzing() {
         sink.stage("splitting", 45., 70., "正在分割视频和其他轨道…");
     } else {
         sink.stage("splitting", sink.percent, 99., "正在分割…");
@@ -1473,6 +1531,13 @@ fn execute_split(
         staged.push((segment, candidate, metadata.len()));
     }
 
+    matroska::chapter_edges::clean(&plan, &staged, cancel, |n| {
+        (
+            pipeline.aligned_range(n),
+            pipeline.true_hd_lead(n).unwrap_or(0),
+        )
+    })?;
+
     // Publish one file at a time on the same volume, retaining its backup until moved.
     warnings.extend(pipeline.warnings());
     sink.emit("finalizing", 99.0, "正在整理输出文件…");
@@ -1518,9 +1583,14 @@ fn execute_split(
             end_ns: segment.end_ns(),
             duration_ns,
             measured_duration_ns,
+            true_hd_lead_ns: pipeline.true_hd_lead(segment.index),
+            vlc_start_ns: pipeline
+                .true_hd_lead(segment.index)
+                .and_then(vlc::seek_target),
         });
     }
 
+    let vlc_playlist_path = vlc::publish(&plan.output_dir, &outputs, &mut warnings);
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let message = format!(
         "已无损分割为 {} 个 MKV（工具：mkvmerge；来源：{}；耗时 {elapsed_ms} ms）",
@@ -1534,6 +1604,7 @@ fn execute_split(
         tool_path: tool.path.display().to_string(),
         tool_source: tool.source.as_str().to_string(),
         parts_spec: plan.parts_spec,
+        vlc_playlist_path,
         flac_track_count: pipeline.audio.len(),
         subtitle_track_count: pipeline.subs.len(),
         outputs,
@@ -1974,6 +2045,7 @@ mod tests {
             output_dir: root.join("out").display().to_string(),
             segments,
             total_duration_ns: None,
+            true_hd_preroll: false,
             overwrite: false,
         }
     }
@@ -2565,6 +2637,25 @@ mod tests {
     }
 
     #[test]
+    fn omitted_preroll_defaults_on_and_an_explicit_opt_out_round_trips() {
+        let mut input = serde_json::json!({
+            "sourceMkv": "film.mkv", "outputDir": "out", "segments": []
+        });
+        let read = |v| serde_json::from_value::<MkvSplitRequestDto>(v).unwrap();
+        assert!(read(input.clone()).true_hd_preroll);
+        input["trueHdPreroll"] = false.into();
+        let off = read(input.clone());
+        assert!(!off.true_hd_preroll);
+        let encoded = serde_json::to_value(&off).unwrap();
+        assert_eq!(encoded["trueHdPreroll"], false);
+        assert_eq!(read(encoded), off);
+        for invalid in [serde_json::Value::Null, "false".into(), 1.into()] {
+            input["trueHdPreroll"] = invalid;
+            assert!(serde_json::from_value::<MkvSplitRequestDto>(input.clone()).is_err());
+        }
+    }
+
+    #[test]
     fn dto_serialization_is_camel_case() {
         let request = MkvSplitRequestDto {
             source_mkv: "/m/source.mkv".to_string(),
@@ -2577,12 +2668,14 @@ mod tests {
                 }],
             }],
             total_duration_ns: Some(2),
+            true_hd_preroll: true,
             overwrite: true,
         };
         let value = serde_json::to_value(&request).expect("serialize");
         assert_eq!(value["sourceMkv"], "/m/source.mkv");
         assert_eq!(value["segments"][0]["ranges"][0]["endNs"], 1);
         assert_eq!(value["totalDurationNs"], 2);
+        assert_eq!(value["trueHdPreroll"], true);
         assert!(value.get("source_mkv").is_none());
         let round_trip: MkvSplitRequestDto = serde_json::from_value(value).expect("deserialize");
         assert_eq!(round_trip, request);

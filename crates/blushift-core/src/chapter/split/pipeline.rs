@@ -7,6 +7,7 @@ use super::{
     matroska::{self, Header, Index, Track, FLAGS},
     subtitles,
     timeline::{self, Part},
+    truehd,
 };
 use super::{
     cancelled, coded, codes, configure_mkvmerge_locale, mkvextract_for, run_tool, MkvSplitPlan,
@@ -96,6 +97,7 @@ impl Flac {
 
 pub(super) struct Pipeline {
     header: Header,
+    restart: Option<truehd::Source>,
     parts: Vec<Part>,
     flac: Option<Flac>,
     pub audio: Vec<usize>,
@@ -133,6 +135,7 @@ impl Pipeline {
             })
             .collect();
         Ok(Self {
+            restart: truehd::Source::new(&header, plan),
             header,
             parts: vec![],
             flac,
@@ -150,6 +153,19 @@ impl Pipeline {
         !self.audio.is_empty() || !self.subs.is_empty()
     }
 
+    pub fn analyzing(&self) -> bool {
+        self.active() || self.restart.is_some()
+    }
+
+    pub fn true_hd_lead(&self, segment: usize) -> Option<u64> {
+        self.restart.as_ref().map(|s| s.leads[segment])
+    }
+
+    pub fn aligned_range(&self, segment: usize) -> Option<(u64, u64)> {
+        let part = self.parts.get(segment)?;
+        (part.ranges.len() == 1).then(|| part.ranges[0])
+    }
+
     pub fn warnings(&mut self) -> Vec<String> {
         std::mem::take(&mut self.warnings)
     }
@@ -161,14 +177,25 @@ impl Pipeline {
         cancel: &AtomicBool,
         sink: &mut ProgressSink<'_>,
     ) -> Result<(), String> {
-        if !self.active() {
+        if !self.analyzing() {
             return Ok(());
         }
         sink.stage("analyzing", 0., 10., "正在核对轨道与关键帧…");
-        let index = matroska::scan(&plan.source_mkv, &self.header, cancel, |p| {
-            sink.splitting(p)
-        })?;
+        let scan = self
+            .restart
+            .as_mut()
+            .map_or(truehd::Scan::Off, truehd::Scan::Locate);
+        let index = matroska::scan_with(
+            &plan.source_mkv,
+            &self.header,
+            cancel,
+            |p| sink.splitting(p),
+            scan,
+        )?;
         self.parts = timeline::align(plan, &index)?;
+        if !self.active() {
+            return Ok(());
+        }
         // A joined video is appended per track. Copying even a short cue
         // this way would rebase it on the previous subtitle's end.
         if self.audio.is_empty() && !self.parts.iter().any(|p| p.ranges.len() > 1) {
@@ -401,32 +428,55 @@ impl Pipeline {
         cancel: &AtomicBool,
         sink: &mut ProgressSink<'_>,
     ) -> Result<PathBuf, String> {
-        if !self.active() {
-            return Ok(bases.into_iter().next().expect("validated split input"));
-        }
         cancelled(cancel)?;
         let dir = bases[0]
             .parent()
             .ok_or_else(|| verify_error("临时目录不可用"))?;
-        let output = dir.join(format!("verified-{seg}.mkv"));
-        let mut cmd = self.mux(merge, dir, &bases, seg, &output, cancel)?;
+        let protect = self.restart.is_some() && self.parts[seg].ranges[0].0 != 0;
+        if !self.active() && !protect {
+            return Ok(bases.into_iter().next().expect("validated split input"));
+        }
         let per = 29. / self.parts.len() as f64;
         let start = 70. + per * seg as f64;
-        sink.stage("remuxing", start, start + per * 0.65, "正在封装分段…");
-        let result = run_tool(&mut cmd, "mkvmerge", cancel, sink)?;
-        self.warnings.extend(
-            result
-                .warnings
-                .into_iter()
-                .take(MAX_WARNING_LINES.saturating_sub(self.warnings.len())),
-        );
-        sink.stage(
-            "verifying",
-            start + per * 0.65,
-            start + per,
-            "正在校验轨道和采样…",
-        );
-        let h = matroska::header(&output)?;
+        let file = if self.active() {
+            let output = dir.join(format!("verified-{seg}.mkv"));
+            let mut cmd = self.mux(merge, dir, &bases, seg, &output, cancel)?;
+            let end = start + per * if protect { 0.5 } else { 0.65 };
+            sink.stage("remuxing", start, end, "正在封装分段…");
+            let result = run_tool(&mut cmd, "mkvmerge", cancel, sink)?;
+            self.warnings.extend(
+                result
+                    .warnings
+                    .into_iter()
+                    .take(MAX_WARNING_LINES.saturating_sub(self.warnings.len())),
+            );
+            for base in &bases {
+                fs::remove_file(base).map_err(verify_error)?;
+            }
+            output
+        } else {
+            bases[0].clone()
+        };
+        // Reuse the TrueHD audit's index. Verify FLAC samples and subtitle
+        // payloads in the actual deliverable, even after the extra mux.
+        let (output, h, index) = if let Some(source) = self.restart.as_mut().filter(|_| protect) {
+            let target = truehd::Target {
+                file,
+                segment: seg,
+                cut: self.parts[seg].ranges[0].0,
+            };
+            source.protect(merge, target, cancel, sink, &mut self.warnings)?
+        } else {
+            sink.stage(
+                "verifying",
+                start + per * 0.65,
+                start + per,
+                "正在校验轨道和采样…",
+            );
+            let h = matroska::header(&file)?;
+            let index = matroska::scan(&file, &h, cancel, |_| {})?;
+            (file, h, index)
+        };
         if h.tracks.len() != self.header.tracks.len() {
             return Err(verify_error("输出轨道数量不符"));
         }
@@ -442,11 +492,18 @@ impl Pipeline {
                 )));
             }
         }
-        let index = matroska::scan(&output, &h, cancel, |_| {})?;
-        self.verify_timing(&index, seg)?;
+        let shift = self.true_hd_lead(seg).unwrap_or(0);
+        self.verify_timing(&index, seg, shift)?;
         for &id in &self.subs {
             let sidecar = subtitles::path(dir, seg, id);
-            subtitles::verify(&output, &sidecar, &h.tracks[id], &index.tracks[id], cancel)?;
+            subtitles::verify(
+                &output,
+                &sidecar,
+                &h.tracks[id],
+                &index.tracks[id],
+                shift,
+                cancel,
+            )?;
             fs::remove_file(sidecar).map_err(verify_error)?;
         }
         if let Some(tools) = &self.flac {
@@ -464,13 +521,10 @@ impl Pipeline {
                 fs::remove_file(&self.encoded[n][seg].file).map_err(verify_error)?;
             }
         }
-        for base in bases {
-            fs::remove_file(base).map_err(verify_error)?;
-        }
         Ok(output)
     }
 
-    fn verify_timing(&self, index: &Index, seg: usize) -> Result<(), String> {
+    fn verify_timing(&self, index: &Index, seg: usize, shift: u64) -> Result<(), String> {
         let part = &self.parts[seg];
         if index.anchor_frames() != part.frames {
             return Err(verify_error(format!(
@@ -482,11 +536,9 @@ impl Pipeline {
         }
         for &(frame, expected) in &part.joins {
             let pos = index.keys.partition_point(|&(_, n)| n < frame);
-            if index
-                .keys
-                .get(pos)
-                .is_none_or(|&(ns, n)| n != frame || ns.abs_diff(expected) > 1_000_000)
-            {
+            if index.keys.get(pos).is_none_or(|&(ns, n)| {
+                n != frame || ns.abs_diff(expected.saturating_add(shift)) > 1_000_000
+            }) {
                 return Err(verify_error(format!(
                     "第 {} 段的拼接点与原片时间不符",
                     seg + 1
@@ -504,10 +556,9 @@ impl Pipeline {
                     id + 1
                 )));
             }
-            if index.tracks[id]
-                .first
-                .is_none_or(|ns| ns.abs_diff(self.encoded[n][seg].offset_ns) > 1_000_000)
-            {
+            if index.tracks[id].first.is_none_or(|ns| {
+                ns.abs_diff(self.encoded[n][seg].offset_ns.saturating_add(shift)) > 1_000_000
+            }) {
                 return Err(verify_error(format!(
                     "第 {} 段音轨 {} 起点与原片不符",
                     seg + 1,
@@ -518,7 +569,11 @@ impl Pipeline {
         for (n, &id) in self.subs.iter().enumerate() {
             let stats = &index.tracks[id];
             if stats.packets.len() != self.counts[n][seg]
-                || stats.end > part.duration().saturating_add(1_000_000)
+                || stats.end
+                    > part
+                        .duration()
+                        .saturating_add(shift)
+                        .saturating_add(1_000_000)
             {
                 return Err(verify_error(format!(
                     "第 {} 段字幕轨 {} 数量或结束时间不符",

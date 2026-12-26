@@ -87,8 +87,8 @@ pub fn validate_smb_base_url(raw: &str) -> Result<String, String> {
     Ok(normalized)
 }
 
-/// Percent-encode one SMB path segment (unreserved characters are kept).
-fn encode_segment(segment: &str) -> String {
+/// Percent-encode one URI path segment (unreserved characters are kept).
+pub(crate) fn encode_segment(segment: &str) -> String {
     let mut encoded = String::with_capacity(segment.len());
     for byte in segment.bytes() {
         let unreserved = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~');
@@ -243,11 +243,46 @@ pub fn render_m3u_playlist(
     stream_url: &str,
     subtitle_urls: &[(&str, &str)],
 ) -> String {
-    let title = clean_line(title);
-    let title = if title.is_empty() { "Blushift" } else { &title };
+    render_m3u_with_start(title, stream_url, subtitle_urls, None)
+}
+
+/// The optional start is a VLC seek target, not an offset to apply to
+/// other players. They can use the MKV's in-band discard instructions.
+pub fn render_m3u_with_start(
+    title: &str,
+    stream_url: &str,
+    subtitle_urls: &[(&str, &str)],
+    vlc_start_ns: Option<u64>,
+) -> String {
     let mut playlist = String::with_capacity(128 + subtitle_urls.len() * 96);
     playlist.push_str("#EXTM3U\n");
+    append_m3u_entry(
+        &mut playlist,
+        title,
+        stream_url,
+        subtitle_urls,
+        vlc_start_ns,
+    );
+    playlist
+}
+
+pub(crate) fn append_m3u_entry(
+    playlist: &mut String,
+    title: &str,
+    stream_url: &str,
+    subtitle_urls: &[(&str, &str)],
+    vlc_start_ns: Option<u64>,
+) {
+    let title = clean_line(title);
+    let title = if title.is_empty() { "Blushift" } else { &title };
     playlist.push_str(&format!("#EXTINF:-1,{title}\n"));
+    if let Some(ns) = vlc_start_ns.filter(|&v| v > 0) {
+        playlist.push_str(&format!(
+            "#EXTVLCOPT:start-time={}.{:06}\n",
+            ns / 1_000_000_000,
+            (ns / 1_000) % 1_000_000
+        ));
+    }
     for (label, url) in subtitle_urls {
         let url = clean_line(url);
         if url.is_empty() {
@@ -261,7 +296,6 @@ pub fn render_m3u_playlist(
     }
     playlist.push_str(&clean_line(stream_url));
     playlist.push('\n');
-    playlist
 }
 
 #[cfg(test)]

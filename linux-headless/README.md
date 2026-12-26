@@ -178,7 +178,7 @@ jq -e '.split.plan' review.json > split.json &&
 
 Replace the sample job ID with your own. File indices start at zero. Review
 keeps embedded names and only fills blank slots. It works without screenshots.
-Use `--cut 3 --cut 5` to start two new segments at chapters 3 and 5.
+Use `chapter review` with `--cut 3 --cut 5` to start two new segments at chapters 3 and 5.
 Chapter numbers start at one. Times come from the file. A null `split.plan`
 means you need a split directory or explicit cuts. Inspect the plan and run
 `split` again without `--dry-run` to export the files.
@@ -190,6 +190,48 @@ The preview lists `requiredTools`, `missingTools`, `flacTrackIds` and `subtitleT
 It does not run any tools. When the actual video cut differs from the requested
 time, Blushift uses the video boundary for audio samples and subtitle timing.
 See [MKV splitting](../docs/COMMAND-CONTRACT.md#splitting-an-mkv).
+
+### Manual cuts and TrueHD
+
+For time-based cuts, use `split` directly. You can first check the duration
+and track IDs even when the MKV has no chapters.
+
+```sh
+"$b" chapter scan --source live.mkv --for-split --json
+"$b" split --mkv live.mkv --output-dir songs \
+  --cut 00:05:19.166666666 --cut 620.375 --dry-run --json
+```
+
+In `split`, each `--cut` is a time in seconds or `HH:MM:SS`, with up to nine
+decimal places. In `chapter review`, each `--cut` is a chapter number.
+Pass times in increasing order, strictly inside the file. The direct form
+accepts relative paths and creates `part-001.mkv`, `part-002.mkv` and so on
+without overwriting existing files. Review the preview and remove `--dry-run`
+to export. Use `--plan` for custom names, gaps or joined ranges.
+
+Video cuts follow keyframes. TrueHD pre-roll is on by default, even for
+older plans that omit `trueHdPreroll`. When a track starts between sync
+points, Blushift copies the original packets needed to decode the first
+beat, marks them for discard and verifies the result. This keeps any Atmos
+data intact and adds one remux on affected outputs. No extra codec or
+secondary audio track is needed. Files without TrueHD need no pre-roll.
+
+To extract and rejoin the original packets without overlap, pass
+`--no-truehd-preroll` or set `"trueHdPreroll": false` in the plan. Playback
+of a single file may then start at the next audio sync point. To override
+a disabled plan, use `--truehd-preroll`. Both forms of `split` accept these
+flags. Specify only one per command.
+
+- **mpv** can open the MKV directly. **VLC** users should open the
+  `.m3u8` beside the MKVs or the per-file `.m3u` from the WebUI. Keep the
+  local playlist and MKVs together. Ignore the playlist if you use mpv.
+- `outputs[].trueHdLeadNs` reports the common timeline shift.
+  `outputs[].vlcStartNs` gives the VLC seek target. Both use nanoseconds.
+  `vlcPlaylistPath` gives the local playlist path when one was written.
+  The WebUI can recover the start from the MKV alone.
+- Players that ignore the markers may play a brief overlap. Only file
+  starts are protected. Test HDMI passthrough with your own player and
+  receiver.
 
 ### Episode lookup and corrections
 

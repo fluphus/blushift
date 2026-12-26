@@ -42,6 +42,7 @@ export interface HostFeatureFlagsDto {
   /** 宿主的拆分能力，与本机是否已安装辅助工具无关。旧宿主可省略。 */
   mkvSplitFlac?: boolean;
   mkvSplitSubtitles?: boolean;
+  mkvSplitTrueHdPreroll?: boolean;
   metadataScrape: boolean;
 }
 
@@ -3003,6 +3004,8 @@ export interface ChapterScanDto {
   /** 内嵌章节扫描时获得的零基轨道 ID。缺省代表未知，空数组代表没有。 */
   flacTrackIds?: number[];
   subtitleTrackIds?: number[];
+  /** 仅标识 TrueHD 编码，不能据此判断是否含 Atmos。 */
+  trueHdTrackIds?: number[];
   marksTotal: number;
   marksIgnored: number;
   candidates: ChapterPlaylistCandidateDto[];
@@ -3229,10 +3232,8 @@ export interface ChapterToolStatusDto {
 /* ─── MPLS 无损分割 MKV（`chapter_mkv_split`；Wave A）──────────────────── */
 
 /**
- * 一段要无损封装到目标 MKV 的 MPLS 时间范围。
- *
- * `startNs`/`endNs` 必须来自 `chapter_scan`（MPLS PlayListMark / PlayItem），
- * 前端绝不从文件名/用户文本反推时间。`endNs === null` 表示到文件结尾。
+ * 一段要无损封装到目标 MKV 的时间范围。默认使用扫描边界，允许在已读时长内
+ * 手动调整拆分计划。`endNs === null` 表示到文件结尾。
  */
 export interface SplitRangeInputDto {
   startNs: number;
@@ -3252,6 +3253,8 @@ export interface MkvSplitRequestDto {
   segments: SplitSegmentInputDto[];
   totalDurationNs?: number | null;
   overwrite?: boolean;
+  /** 缺省开启。明确传 false 可按原轨无重叠拆分。 */
+  trueHdPreroll?: boolean;
 }
 
 /** 单个已导出的 MKV 文件。 */
@@ -3267,6 +3270,10 @@ export interface MkvSplitOutputFileDto {
   durationNs: number | null;
   /** 导出文件头中的时长。旧后端或没有有效时长时省略。 */
   measuredDurationNs?: number;
+  /** 为 TrueHD 起音共同平移各轨道的时长，按封装器的毫秒刻度取整。 */
+  trueHdLeadNs?: number;
+  /** VLC 专用的起播位置。mpv 直接读取 MKV 内的丢弃标记。 */
+  vlcStartNs?: number;
 }
 
 /** `chapter_mkv_split` 结果。轨道计数指实际重建的轨道，并非输出文件数。 */
@@ -3279,6 +3286,8 @@ export interface MkvSplitResultDto {
   /** 实际传给 mkvmerge 的 `--split parts:` 规格（诊断可复制）。 */
   partsSpec: string;
   outputs: MkvSplitOutputFileDto[];
+  /** 仅有实际预读时生成，不参与剧集编号和资料匹配。 */
+  vlcPlaylistPath?: string;
   flacTrackCount?: number;
   subtitleTrackCount?: number;
   /** 分割过程中的非致命警告（mkvmerge 退出码 1 等）。 */

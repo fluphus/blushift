@@ -95,6 +95,9 @@ def make_sources(root):
     (root / "silence.thd").write_bytes(TRUEHD)
     run("mkvmerge", "-q", "-o", root / "sync.mkv", root / "movie.mkv",
         "--sync", "0:1995", root / "silence.thd")
+    # Two tracks with different restart intervals share one presentation origin.
+    run("mkvmerge", "-q", "-o", root / "dual.mkv", root / "sync.mkv",
+        "--sync", "0:1992", root / "silence.thd")
     # A single, delayed 32-bit source track. Some MKVToolNix distributions
     # can extract all its PCM but collapse it into one incorrectly timed block
     # when importing raw FLAC. The independent VP8 video sets the file length.
@@ -238,6 +241,48 @@ def check_joined(source, path, pcm):
         assert ass.count("Dialogue:") == 1 and "0:00:01.25,0:00:01.70," in ass and "同一行,字幕" in ass
         # The only PGS display was wholly inside the removed interval. Keep the empty track.
         assert (folder / "sub.sup").read_bytes() == b""
+
+
+def check_preroll(source, paths, pcm, lead_ms):
+    expected = layout(source)
+    audio_ids = [i for i, t in enumerate(expected) if t[0] == "A_TRUEHD"]
+    with tempfile.TemporaryDirectory(dir=source.parent) as tmp:
+        folder = Path(tmp)
+        for i, path in enumerate(paths):
+            assert layout(path) == expected
+            tracks = json.loads(run("mkvmerge", "-J", path))["tracks"]
+            if i:
+                assert all(abs(t["properties"]["minimum_timestamp"] - lead_ms * 1_000_000) <= 1_000_000
+                           for j, t in enumerate(tracks) if j not in audio_ids)
+            for j, (codec, _, _, _, rate, bits, channels) in enumerate(expected):
+                if codec == "A_TRUEHD":
+                    for f, name in [(source, "ref"), (path, "cut")]:
+                        run("mkvextract", "-q", f, "tracks", "--raw", f"{j}:{folder / name}")
+                    raw = (folder / "ref").read_bytes()
+                    body = (folder / "cut").read_bytes()
+                    assert body and raw.startswith(body) and body[4:8] == bytes.fromhex("f8726fba")
+                    # The source has a single group before the cut. Starting the
+                    # second file at its previous sync recovers every byte.
+                    assert (body == raw) == bool(i)
+                elif codec == "A_FLAC":
+                    flac = folder / "check.flac"
+                    run("mkvextract", "-q", path, "tracks", f"{j}:{flac}")
+                    frames = run("flac", "-s", "-d", "-c", *RAW, flac)
+                    raw = pcm[rate, bits, channels]
+                    assert frames == (raw[len(raw)//2:] if i else raw[:len(raw)//2])
+                elif codec == "S_TEXT/UTF8" and i:
+                    srt = folder / "check.srt"
+                    run("mkvextract", "-q", path, "tracks", f"{j}:{srt}")
+                    assert f"00:00:00,{lead_ms:03} --> 00:00:00,{750+lead_ms:03}" in srt.read_text(encoding="utf-8-sig")
+                elif codec == "S_HDMV/PGS" and i:
+                    sup = folder / "check.sup"
+                    run("mkvextract", "-q", path, "tracks", f"{j}:{sup}")
+                    data = sup.read_bytes()
+                    assert PGS_OBJECT in data and struct.unpack_from(">I", data, 2)[0] == lead_ms * 90
+                elif codec == "V_VP8":
+                    raw = folder / "video"
+                    run("mkvextract", "-q", path, "tracks", "--raw", f"{j}:{raw}")
+                    assert raw.read_bytes() == KEYFRAME * 50
 
 
 def check_parts(source, paths, pcm, cut_ms):

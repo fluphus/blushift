@@ -5,7 +5,7 @@ use crate::capture_history::{self, CaptureQuery};
 use crate::disc_guide::DiscGuideMatch;
 use blushift_core::chapter::split::{
     MAX_SPLIT_SEGMENTS, MkvSplitRequestDto, SplitRangeInputDto, SplitSegmentInputDto,
-    validate_and_build_plan,
+    default_true_hd_preroll, validate_and_build_plan,
 };
 use serde_json::{Value, json};
 
@@ -192,6 +192,7 @@ pub(super) fn split_suggestions(
         output_dir: output.clone(),
         segments,
         total_duration_ns: Some(total),
+        true_hd_preroll: default_true_hd_preroll(),
         overwrite: false,
     };
     validate_and_build_plan(&plan).map_err(|e| (EXIT_USAGE, e))?;

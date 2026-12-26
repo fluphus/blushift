@@ -4,6 +4,7 @@
 use super::{
     ChapterMarkDto, ChapterScanDto, MAX_CHAPTER_NAME_CHARS, MAX_CHAPTERS, apply, coded, codes,
 };
+use blushift_core::chapter::split::SplitTracks;
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Component, Path};
@@ -22,6 +23,9 @@ const MAX_INFO_BYTES: u64 = 256 * 1024;
 const MAX_TRACK_HINT_BYTES: u64 = 1024 * 1024;
 const MAX_CHAPTER_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_TOP_LEVEL: usize = 4096;
+// Concert remuxes often contain a cluster per second. Only manual splitting
+// needs to reach EOF when no chapter table exists. Cap those skips separately.
+const MAX_SPLIT_CLUSTERS: usize = 65_536;
 const MAX_CHILDREN: usize = 4096;
 
 fn unsupported(message: impl Into<String>) -> String {
@@ -490,29 +494,40 @@ fn chapters(data: &[u8]) -> Result<Vec<Atom>, String> {
 struct ChapterMetadata {
     duration: u64,
     atoms: Vec<Atom>,
-    tracks: Option<(Vec<usize>, Vec<usize>)>,
+    tracks: Option<SplitTracks>,
 }
 
 /// 仅按顶层元素的已知长度定位。通常到第一个 Cluster 即停；后置 Chapters
 /// 也只读取有限个元素头，不把任何 Cluster、Attachments 或 Cues 载入内存。
-fn metadata(reader: &mut (impl Read + Seek), file_len: u64) -> Result<ChapterMetadata, String> {
+fn metadata(
+    reader: &mut (impl Read + Seek),
+    file_len: u64,
+    for_split: bool,
+) -> Result<ChapterMetadata, String> {
     let mut offset = 0;
     let mut in_segment = false;
     let mut duration = None;
     let mut atoms = None;
     let mut tracks = None;
     let mut saw_tracks = false;
+    let mut valid_split_table = false;
+    let mut has_cluster_data = false;
     let mut count = 0;
+    let mut clusters = 0;
     while offset < file_len {
-        count += 1;
-        if count > MAX_TOP_LEVEL {
+        reader.seek(SeekFrom::Start(offset)).map_err(io_error)?;
+        let mut bounded = reader.by_ref().take(file_len - offset);
+        let (id, size) = header(&mut bounded)?;
+        if for_split && id == CLUSTER {
+            clusters += 1;
+        } else {
+            count += 1;
+        }
+        if count > MAX_TOP_LEVEL || clusters > MAX_SPLIT_CLUSTERS {
             return Err(unsupported(
                 "MKV 顶层元素过多，无法在只读扫描上限内定位 Info 和 Chapters",
             ));
         }
-        reader.seek(SeekFrom::Start(offset)).map_err(io_error)?;
-        let mut bounded = reader.by_ref().take(file_len - offset);
-        let (id, size) = header(&mut bounded)?;
         let payload = file_len - bounded.limit();
         let size = match size {
             Some(size) => size,
@@ -550,8 +565,12 @@ fn metadata(reader: &mut (impl Read + Seek), file_len: u64) -> Result<ChapterMet
                 if !saw_tracks && size <= MAX_TRACK_HINT_BYTES {
                     let mut data = vec![0; size as usize];
                     reader.read_exact(&mut data).map_err(io_error)?;
-                    tracks = blushift_core::chapter::split::split_track_ids_from_table(&data);
+                    tracks = SplitTracks::from_table(&data);
+                    valid_split_table = tracks.is_some();
                 } else {
+                    // A single large table can still be read by the full
+                    // split pipeline. Never accept a second Tracks element.
+                    valid_split_table = !saw_tracks;
                     tracks = None;
                 }
                 saw_tracks = true;
@@ -560,6 +579,7 @@ fn metadata(reader: &mut (impl Read + Seek), file_len: u64) -> Result<ChapterMet
             }
             // SeekHead、Attachments、Cues、Tags 以及后置元数据之前的 Cluster。
             0x114d_9b74 | 0x1941_a469 | 0x1c53_bb6b | 0x1254_c367 | CLUSTER => {
+                has_cluster_data |= id == CLUSTER && size > 0;
                 offset = end;
                 continue;
             }
@@ -583,8 +603,19 @@ fn metadata(reader: &mut (impl Read + Seek), file_len: u64) -> Result<ChapterMet
     if !in_segment {
         return Err(unsupported("MKV 缺少 Segment"));
     }
-    let atoms = atoms.ok_or_else(no_chapters)?;
+    // 只有读完 Segment 仍未遇到 Chapters，才允许手动切点。已出现的空版次、
+    // 损坏或歧义章节仍由 chapters() 严格拒绝，不能按 CHAPTERS_EMPTY 错误码兜底。
+    let atoms = match atoms {
+        Some(atoms) => atoms,
+        None if for_split => Vec::new(),
+        None => return Err(no_chapters()),
+    };
     let duration = duration.ok_or_else(|| invalid_time("MKV 缺少 Info，无法核对章节时间"))?;
+    if atoms.is_empty() && (!valid_split_table || !has_cluster_data) {
+        return Err(unsupported(
+            "MKV 没有可用的轨道表或媒体簇，无法建立拆分时间轴",
+        ));
+    }
     Ok(ChapterMetadata {
         duration,
         atoms,
@@ -592,7 +623,7 @@ fn metadata(reader: &mut (impl Read + Seek), file_len: u64) -> Result<ChapterMet
     })
 }
 
-pub(super) fn scan(source: &str) -> Result<ChapterScanDto, String> {
+pub(super) fn scan(source: &str, for_split: bool) -> Result<ChapterScanDto, String> {
     if source.chars().any(char::is_control) {
         return Err(unsafe_path());
     }
@@ -602,8 +633,11 @@ pub(super) fn scan(source: &str) -> Result<ChapterScanDto, String> {
         duration: total_duration_ns,
         atoms,
         tracks,
-    } = metadata(&mut file, len)?;
-    let (flac_track_ids, subtitle_track_ids) = tracks.unzip();
+    } = metadata(&mut file, len, for_split)?;
+    let (flac_track_ids, subtitle_track_ids, true_hd_track_ids) = match tracks {
+        Some(ids) => (Some(ids.flac), Some(ids.subtitles), ids.true_hd),
+        None => (None, None, Vec::new()),
+    };
     let mut chapters = Vec::with_capacity(atoms.len());
     let mut embedded_names = Vec::with_capacity(atoms.len());
     let mut warnings = Vec::new();
@@ -654,6 +688,7 @@ pub(super) fn scan(source: &str) -> Result<ChapterScanDto, String> {
         chapters,
         embedded_names,
         flac_track_ids,
+        true_hd_track_ids,
         subtitle_track_ids,
         candidates: Vec::new(),
         warnings,
@@ -664,7 +699,7 @@ pub(super) fn scan(source: &str) -> Result<ChapterScanDto, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chapter_menu::chapter_scan;
+    use crate::chapter_menu::{chapter_scan, chapter_scan_for_ipc};
     use crate::deps::test_support::TempDir;
     use serde_json::json;
     use std::io::Cursor;
@@ -721,6 +756,116 @@ mod tests {
     }
 
     #[test]
+    fn split_scan_only_allows_missing_chapters_after_a_complete_scan() {
+        use crate::webui::ipc::{DispatchError, dispatch};
+
+        let dir = TempDir::new("mkv-split-scan");
+        let cluster = element(CLUSTER, edition(atom(42, vec![])));
+        let tracks = element(TRACKS, track(7, 2, b"A_TRUEHD", vec![]));
+        let path = dir.write(
+            "movie.mkv",
+            &file([info(3000.), tracks, cluster.clone()].concat()),
+        );
+        let source = path.to_str().unwrap();
+        let strict = chapter_scan(source.into(), None).unwrap_err();
+        assert!(strict.starts_with("[CHAPTERS_EMPTY]"));
+        for args in [
+            json!({ "source": source }),
+            json!({ "source": source, "forSplit": null }),
+            json!({ "source": source, "forSplit": false }),
+        ] {
+            assert_eq!(
+                dispatch(None, "chapter_scan", &args),
+                Err(DispatchError::Rejected(strict.clone()))
+            );
+        }
+        let scan = || chapter_scan_for_ipc(source.into(), None, Some(true)).unwrap();
+        let json = serde_json::to_value(scan()).unwrap();
+        assert_eq!(json["timestampSource"], "mkv");
+        assert_eq!(json["totalDurationNs"], 3_000_000_000u64);
+        assert_eq!(json["marksTotal"], 0);
+        assert_eq!(json["chapters"], json!([]));
+        assert_eq!(json["embeddedNames"], json!([]));
+        assert_eq!(json["trueHdTrackIds"], json!([0]));
+        let args = json!({ "source": source, "mplsId": null, "forSplit": true });
+        assert_eq!(dispatch(None, "chapter_scan", &args).unwrap(), json);
+
+        // 遇到 Cluster 不能提前判定缺章，后置的真实章节仍要解析和校验。
+        let after = edition(atom(17, element(0x80, element(0x85, "序章"))));
+        dir.write("movie.mkv", &file([info(3000.), cluster, after].concat()));
+        let strict = chapter_scan(source.into(), None).unwrap();
+        assert_eq!(strict.chapters[0].start_ns, 17);
+        assert_eq!(
+            serde_json::to_value(scan()).unwrap(),
+            serde_json::to_value(strict).unwrap()
+        );
+    }
+
+    #[test]
+    fn split_scan_handles_long_concert_without_chapters_and_bounds_cluster_skips() {
+        let cluster = element(CLUSTER, element(0xe7, [0]));
+        let read = |n| {
+            let tracks = element(TRACKS, track(1, 1, b"V_VP8", vec![]));
+            let bytes = file([info(9_000_000.), tracks, cluster.repeat(n)].concat());
+            let len = bytes.len() as u64;
+            metadata(&mut std::io::Cursor::new(bytes), len, true)
+        };
+        assert!(read(9_000).unwrap().atoms.is_empty());
+        assert!(read(MAX_SPLIT_CLUSTERS + 1).is_err());
+    }
+
+    #[test]
+    fn split_scan_rejects_invalid_duration_and_present_but_invalid_chapters() {
+        let dir = TempDir::new("mkv-split-invalid");
+        let reject = |segment, expected: &str| {
+            let path = dir.write("movie.mkv", &file(segment));
+            let error =
+                chapter_scan_for_ipc(path.to_str().unwrap().into(), None, Some(true)).unwrap_err();
+            assert!(error.contains(expected), "expected {expected}, got {error}");
+        };
+        for segment in [
+            vec![],
+            element(INFO, []),
+            info(0.),
+            info(f64::NAN),
+            info(360_000_001.),
+        ] {
+            reject(segment, "CHAPTER_TIME_INVALID");
+        }
+        reject(info(1.).repeat(2), "重复的 Info");
+        let tracks = element(TRACKS, track(1, 1, b"V_VP8", vec![]));
+        reject([info(1.), tracks.clone()].concat(), "MKV_UNSUPPORTED");
+        reject([info(1.), element(CLUSTER, [])].concat(), "MKV_UNSUPPORTED");
+        let cluster = element(CLUSTER, element(0xe7, [0]));
+        for tables in [
+            element(TRACKS, []),
+            element(TRACKS, [0xff]),
+            tracks.repeat(2),
+        ] {
+            reject(
+                [info(1.), tables, cluster.clone()].concat(),
+                "MKV_UNSUPPORTED",
+            );
+        }
+        reject(
+            [info(1.), tracks, element(CLUSTER, [])].concat(),
+            "MKV_UNSUPPORTED",
+        );
+        for (extra, expected) in [
+            (element(CHAPTERS, []), "CHAPTERS_EMPTY"),
+            (edition(vec![]), "CHAPTERS_EMPTY"),
+            (edition(element(0xb6, [])), "CHAPTER_TIME_INVALID"),
+            (edition(atom(1_000_000, vec![])), "CHAPTER_TIME_INVALID"),
+            (edition(atom(0, vec![])).repeat(2), "重复的 Chapters"),
+            (element(CHAPTERS, element(0x45b9, []).repeat(2)), "多个版次"),
+            (edition(vec![0xb6, 0xff]), "长度未知"),
+            (element(VOID, []).repeat(MAX_TOP_LEVEL), "顶层元素过多"),
+        ] {
+            reject([info(1.), element(CLUSTER, []), extra].concat(), expected);
+        }
+    }
+
+    #[test]
     fn returns_exact_ns_aligned_titles_and_no_playlist_or_synthetic_zero() {
         let display = |text: &str| element(0x80, element(0x85, text));
         let chapters = edition(
@@ -765,46 +910,62 @@ mod tests {
         assert_eq!(value["chapters"][2]["index"], 2);
     }
 
+    fn track(number: u8, kind: u8, codec: &[u8], extra: Vec<u8>) -> Vec<u8> {
+        element(
+            0xae,
+            [
+                element(0xd7, [number]),
+                element(0x83, [kind]),
+                element(0x86, codec),
+                extra,
+            ]
+            .concat(),
+        )
+    }
+
     #[test]
     fn track_hints_are_optional_and_do_not_block_chapter_review() {
-        let entry = |number: u8, kind: u8, codec: &[u8], extra: Vec<u8>| {
-            element(
-                0xae,
-                [
-                    element(0xd7, [number]),
-                    element(0x83, [kind]),
-                    element(0x86, codec),
-                    extra,
-                ]
-                .concat(),
-            )
-        };
         let mut private = [0u8; 42];
         private[..8].copy_from_slice(b"fLaC\x80\x00\x00\x22");
         private[18..26].copy_from_slice(&((48000u64 << 44) | (23 << 36)).to_be_bytes());
-        let video = entry(10, 1, b"V_VP8", vec![]);
-        let flac = entry(17, 2, b"A_FLAC", element(0x63a2, private));
-        let sub = entry(5, 17, b"S_TEXT/ASS", vec![]);
+        let video = track(10, 1, b"V_VP8", vec![]);
+        let flac = track(17, 2, b"A_FLAC", element(0x63a2, private));
+        let sub = track(5, 17, b"S_TEXT/ASS", vec![]);
         let scan = |tracks| {
             read_bytes(&file(
                 [info(3000.), tracks, edition(atom(0, vec![]))].concat(),
             ))
             .unwrap()
         };
-        let mixed = scan(element(TRACKS, [video.clone(), flac, sub].concat()));
+        let true_hd = track(9, 2, b"A_TRUEHD", vec![]);
+        let mlp = track(7, 2, b"A_MLP", vec![]);
+        let mixed = scan(element(
+            TRACKS,
+            [video.clone(), flac, sub, true_hd.clone(), mlp].concat(),
+        ));
         let json = serde_json::to_value(&mixed).unwrap();
         assert_eq!(json["flacTrackIds"], json!([1]));
         assert_eq!(json["subtitleTrackIds"], json!([2]));
+        assert_eq!(json["trueHdTrackIds"], json!([3]));
         let plain = scan(element(TRACKS, video));
         assert_eq!(plain.flac_track_ids, Some(vec![]));
         assert_eq!(plain.subtitle_track_ids, Some(vec![]));
+        assert!(plain.true_hd_track_ids.is_empty());
+        assert!(
+            serde_json::to_value(&plain)
+                .unwrap()
+                .get("trueHdTrackIds")
+                .is_none()
+        );
         for raw in [
             vec![],
             element(TRACKS, [0xff]),
+            element(TRACKS, true_hd).repeat(2),
             element(TRACKS, vec![0; MAX_TRACK_HINT_BYTES as usize + 1]),
         ] {
             let missing = scan(raw);
             assert!(missing.flac_track_ids.is_none() && missing.subtitle_track_ids.is_none());
+            assert!(missing.true_hd_track_ids.is_empty());
             assert_eq!(missing.chapters, plain.chapters);
         }
     }
@@ -923,10 +1084,12 @@ mod tests {
     fn rejects_wrong_containers_truncation_unknown_sizes_and_excessive_metadata() {
         let valid = fixture(atom(0, vec![]));
         for len in 0..valid.len() {
-            assert!(
-                metadata(&mut Cursor::new(&valid[..len]), len as u64).is_err(),
-                "{len}"
-            );
+            for for_split in [false, true] {
+                assert!(
+                    metadata(&mut Cursor::new(&valid[..len]), len as u64, for_split).is_err(),
+                    "{len}, for_split={for_split}"
+                );
+            }
         }
         rejects(b"not matroska", "MKV_UNSUPPORTED");
         rejects(&doc_type(b"webm"), "DocType");
@@ -1043,7 +1206,7 @@ mod tests {
         };
         let ChapterMetadata {
             duration, atoms, ..
-        } = metadata(&mut sparse, len).unwrap();
+        } = metadata(&mut sparse, len, false).unwrap();
         assert_eq!(duration, 2_000_000_000);
         assert_eq!(atoms[0].start, 17);
         assert!(sparse.total_read < 100);
@@ -1067,6 +1230,10 @@ mod tests {
         ] {
             let error = chapter_scan(bad.into(), None).unwrap_err();
             assert!(error.starts_with("[MKV_INPUT_INVALID]"), "{bad}: {error}");
+            assert_eq!(
+                chapter_scan_for_ipc(bad.into(), None, Some(true)).unwrap_err(),
+                error
+            );
         }
         #[cfg(windows)]
         for bad in [
@@ -1101,6 +1268,11 @@ mod tests {
                 .unwrap_err()
                 .contains("mplsId")
         );
+        assert!(
+            chapter_scan_for_ipc(raw.into(), Some(json!(800)), Some(true))
+                .unwrap_err()
+                .contains("mplsId")
+        );
     }
 
     #[cfg(any(unix, windows))]
@@ -1113,6 +1285,10 @@ mod tests {
         let check = |p: &Path| {
             let error = chapter_scan(p.to_str().unwrap().into(), None).unwrap_err();
             assert!(error.starts_with("[MKV_INPUT_INVALID]"), "{error}");
+            assert_eq!(
+                chapter_scan_for_ipc(p.to_str().unwrap().into(), None, Some(true)).unwrap_err(),
+                error
+            );
         };
         #[cfg(unix)]
         {

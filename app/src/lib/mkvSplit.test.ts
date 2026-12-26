@@ -22,6 +22,7 @@ import {
   TRAILING_END_MARK_THRESHOLD_NS,
   applyEpisodeTitleBatch,
   buildChapterCutPlan,
+  buildManualCutPlan,
   buildMkvSplitRequest,
   buildPlayItemPlan,
   chooseDefaultSplitMode,
@@ -30,6 +31,7 @@ import {
   countEffectiveChapters,
   describeMkvSplitError,
   effectiveChapterMarks,
+  formatManualTime,
   formatOnlineEpisodeTitle,
   formatSplitClock,
   formatSplitDuration,
@@ -37,10 +39,12 @@ import {
   formatSplitFileNameWithTitle,
   formatSplitTimestamp,
   guideEpisodeRange,
+  manualStartsFromPlan,
   matchOnlineEpisodeTitles,
   mkvSplitErrorCode,
   parentDirOfPath,
   parseEpisodeTitleLine,
+  parseManualTime,
   resolveSplitOutputs,
   sanitizeFileName,
   sanitizeFileStem,
@@ -1458,7 +1462,7 @@ includes("提示：运行中", describeMkvSplitError("[MKV_SPLIT_RUNNING] x"), "
     embeddedNames: ["", "", "", "", "", ""], totalDurationNs: 72 * MINUTE,
     chapters: makeChapterStarts([SECOND, 10 * MINUTE, 23 * MINUTE, 36 * MINUTE, 47 * MINUTE, 61 * MINUTE]),
   });
-  eq("内嵌时间轴只有章节模式", chooseDefaultSplitMode(mkv), "chapters");
+  eq("内嵌时间轴默认使用章节模式", chooseDefaultSplitMode(mkv), "chapters");
   const cuts = suggestGuideChapterCuts(mkv, guide);
   eq("真实章点相近但并非精确均分", cuts, [2, 4]);
   const segments = buildChapterCutPlan(mkv, cuts ?? []);
@@ -1472,6 +1476,74 @@ includes("提示：运行中", describeMkvSplitError("[MKV_SPLIT_RUNNING] x"), "
   check("已采用真实章点的计划通过原校验", validateSplitPlan({ ...input, outputs }).valid);
   const intact = resolveSplitOutputs(buildChapterCutPlan(mkv, []), naming);
   check("首章不在零点也必须明确切分，避免静默裁掉片头", validateSplitPlan({ ...input, outputs: intact }).needsCut);
+}
+
+/* ─── 手动切点与可选 TrueHD 起音 ───────────────────────────────────────── */
+{
+  eq("时钟输入保留 9 位小数", parseManualTime(" 04:23:59.000000001 "), 15839 * SECOND + 1);
+  eq("可粘贴未补零的小时", parseManualTime(" 1:02:03.000000009 "), 3723 * SECOND + 9);
+  eq("输入纯秒数时不经浮点秒", parseManualTime("8123.123456789"), 8123123456789);
+  eq("1 位小数按十分之一秒换算", parseManualTime("3.1"), 3100000000);
+  eq("长演出支持 3 位小时", parseManualTime("100:00:00"), 360000 * SECOND);
+  eq("毫秒补零", formatManualTime(123 * SECOND), "00:02:03.000");
+  eq("秒以下保留有效数字", formatManualTime(1234567000), "00:00:01.234567");
+  for (const ns of [0, 1, 999999999, SECOND, 7199999999999, 15839000000001, 360000000000001, Number.MAX_SAFE_INTEGER]) {
+    eq("时间往返 " + ns, parseManualTime(formatManualTime(ns)), ns);
+  }
+  for (const invalid of ["", "1.", ".5", "1:00", "0:1:00", "00:60:00", "00:00:60", "2:00:00.",
+    "0.1234567890", "-1", "+5", "1e3", "12ms", "NaN", "Infinity", "9007199.254740992"]) {
+    eq("拒绝不完整、越界或精度溢出 " + invalid, parseManualTime(invalid), null);
+  }
+  const totalDurationNs = 4 * 60 * MINUTE;
+  const scan = makeScan({ timestampSource: "mkv", totalDurationNs });
+  const naming = { preset: "stem_s01e" as const, stem: "Live", startEpisode: 7, season: 4 };
+  const source = { sourceMkv: "/rips/Live.mkv", outputDir: "/split", totalDurationNs };
+  const blank = manualStartsFromPlan([], totalDurationNs);
+  const intact = resolveSplitOutputs(buildManualCutPlan(scan, blank), naming);
+  check("无章 MKV 未加切点不得直接导出", validateSplitPlan({ ...source, outputs: intact }).needsCut);
+  const cut = { id: "cut", startNs: 12345678912345, included: true };
+  const plan = buildManualCutPlan(scan, [...blank, cut]);
+  eq("手动范围首尾连续，最后到 EOF", plan.map((s) => [s.startNs, s.endNs, s.durationNs]),
+    [[0, cut.startNs, cut.startNs], [cut.startNs, null, totalDurationNs - cut.startNs]]);
+  const input = { ...source, outputs: resolveSplitOutputs(plan, naming) };
+  check("手动切分复用原校验", validateSplitPlan(input).valid);
+  const request = buildMkvSplitRequest(input);
+  eq("手动导出保留命名、纳秒精度和 EOF，默认保护 TrueHD 起音", request, {
+    sourceMkv: source.sourceMkv, outputDir: source.outputDir,
+    segments: [
+      { fileName: "Live - S04E07.mkv", ranges: [{ startNs: 0, endNs: cut.startNs }] },
+      { fileName: "Live - S04E08.mkv", ranges: [{ startNs: cut.startNs, endNs: null }] },
+    ],
+    totalDurationNs, overwrite: false, trueHdPreroll: true,
+  });
+  eq("关闭时必须明确传 false", buildMkvSplitRequest({ ...input, trueHdPreroll: false }), { ...request, trueHdPreroll: false });
+  eq("显式开启和默认一致", buildMkvSplitRequest({ ...input, trueHdPreroll: true }), request);
+  for (const invalid of [-1, 0, 0.25, NaN, Infinity, totalDurationNs, totalDurationNs + 1]) {
+    eq("导出计划拒绝非法手动切点 " + invalid, buildManualCutPlan(scan, [...blank, { ...cut, startNs: invalid }]), []);
+  }
+  for (const total of [0, -1, 1.2, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    eq("缺少精确时长不创建手动轴 " + total, manualStartsFromPlan([], total), []);
+  }
+  eq("不能静默去重", buildManualCutPlan(scan, [...blank, cut, cut]), []);
+  eq("不能乱序后默认重排", buildManualCutPlan(scan, [...blank, cut, { ...cut, startNs: 1 }]), []);
+  eq("不能跳过首段", buildManualCutPlan(scan, [cut]), []);
+  const original = buildChapterCutPlan(animeScan, [5, 10]);
+  const seed = manualStartsFromPlan(original, animeScan.totalDurationNs);
+  const imported = buildManualCutPlan(animeScan, seed);
+  eq("继承真实章点与章节计数", imported.map((s) => [s.id, s.startNs, s.chapterCount]),
+    original.map((s) => [s.id, s.startNs, s.chapterCount]));
+  const moved = buildManualCutPlan(animeScan, seed.map((s, i) => i === 1 ? { ...s, startNs: s.startNs + 1 } : s));
+  eq("微调时不改原切点、名称所用 ID 不变", moved.map((s) => [s.id, s.startNs]),
+    original.map((s, i) => [s.id, s.startNs + (i === 1 ? 1 : 0)]));
+  const gapped = buildPlayItemPlan(makeScan({ totalDurationNs, playitems: [
+    makePlayItem({ index: 0, startNs: SECOND, durationNs: MINUTE }),
+    makePlayItem({ index: 1, startNs: 2 * MINUTE, durationNs: 3 * SECOND }),
+    makePlayItem({ index: 2, startNs: 3 * MINUTE, durationNs: MINUTE }),
+  ] }));
+  const restored = buildManualCutPlan(scan, manualStartsFromPlan(gapped, totalDurationNs));
+  eq("片段间隙、未覆盖首尾、默认跳过的短段仍不导出",
+    resolveSplitOutputs(restored, naming).map((o) => o.ranges), resolveSplitOutputs(gapped, naming).map((o) => o.ranges));
+  eq("时间重叠不能擅自补齐", manualStartsFromPlan([gapped[0], gapped[0]], totalDurationNs), []);
 }
 
 /* ─── 输出 ─────────────────────────────────────────────────────────────── */

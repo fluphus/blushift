@@ -38,6 +38,8 @@ test("退盘后恢复分集、校对并拆分已有 MKV，WebUI 保持只读权�
 for (const web of [false, true]) {
   test(`${web ? "WebUI" : "桌面"} MKV 分割按需处理 FLAC 工具、进度和实际重建轨数`, options, (t) =>
     runFixture(t, "mkv-split", `window.__TAURI_INTERNALS__ = {}; window.__BLUSHIFT_WEBUI__ = ${web};`));
+  test(`${web ? "WebUI" : "桌面"} MKV 手动切点、无章时间轴与 TrueHD 起音`, options, (t) =>
+    runFixture(t, "mkv-manual-cuts", `window.__TAURI_INTERNALS__ = {}; window.__BLUSHIFT_WEBUI__ = ${web};`));
 }
 
 async function runFixture(t, name, init) {

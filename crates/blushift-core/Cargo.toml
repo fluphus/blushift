@@ -1,6 +1,6 @@
 [package]
 name = "blushift-core"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 rust-version = "1.82"
 description = "Blushift shared pure-Rust core: platform, disc source, capabilities, chapters, headless rules and CLI"

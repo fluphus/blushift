@@ -291,7 +291,7 @@ dependencies = [
 
 [[package]]
 name = "blushift-core"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "miniz_oxide 0.8.9",
  "serde",
@@ -302,7 +302,7 @@ dependencies = [
 
 [[package]]
 name = "blushift-engine"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "aes",
  "atlas-fs-core",
@@ -327,7 +327,7 @@ dependencies = [
 
 [[package]]
 name = "blushift-linux-headless"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "blushift-core",
  "blushift-engine",

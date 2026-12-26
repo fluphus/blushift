@@ -7,7 +7,11 @@ use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
-use super::{cancelled, coded, codes};
+use super::{cancelled, coded, codes, truehd};
+
+pub(super) mod chapter_edges;
+mod preroll;
+pub(super) use preroll::preroll_span;
 
 const EBML: u32 = 0x1a45dfa3;
 const SEGMENT: u32 = 0x18538067;
@@ -268,7 +272,7 @@ impl Track {
         if t.flac() {
             t.flac_clock = Some(FlacClock::parse(data)?);
         }
-        if t.kind == 17 {
+        if t.kind == 17 || t.true_hd() {
             t.entry = data.to_owned()
         }
         Ok(t)
@@ -278,6 +282,9 @@ impl Track {
     }
     pub fn mlp(&self) -> bool {
         self.kind == 2 && matches!(self.codec.as_str(), "A_TRUEHD" | "A_MLP")
+    }
+    pub fn true_hd(&self) -> bool {
+        self.kind == 2 && self.codec == "A_TRUEHD"
     }
     pub fn pgs(&self) -> bool {
         self.codec == "S_HDMV/PGS"
@@ -303,6 +310,8 @@ pub(super) struct Header {
     pub scale: u64,
     segment_end: u64,
     clusters: u64,
+    chapters: Option<Element>,
+    protected_chapters: bool,
 }
 
 struct Reader {
@@ -434,6 +443,10 @@ pub(super) fn header(path: &Path) -> Result<Header, String> {
                 bound = e.end;
                 continue;
             }
+            0x1043a770 if h.segment_end != 0 => {
+                h.protected_chapters |= h.chapters.replace(e).is_some();
+            }
+            0xbf if h.segment_end != 0 => h.protected_chapters = true,
             INFO if h.segment_end != 0 => {
                 let info = r.bytes(e, 1024 * 1024)?;
                 h.scale = Fields::new(&info).uint(0x2ad7b1, 1_000_000)?;
@@ -516,7 +529,7 @@ struct Block {
     duration: Option<u64>,
     reference: bool,
     extra: Option<Element>,
-    padding: bool,
+    padding: Option<i64>,
 }
 
 impl Reader {
@@ -578,7 +591,18 @@ impl Reader {
                 0x9b => group.duration = Some(self.uint(part)?),
                 0xfb => group.reference = true,
                 0x75a1 => group.extra = Some(part),
-                0x75a2 => group.padding = self.uint(part)? != 0,
+                0x75a2 => {
+                    if group.padding.is_some() {
+                        return Err(invalid("块组包含重复的 DiscardPadding"));
+                    }
+                    let bits = 8 * (part.end - part.data);
+                    let value = self.uint(part)?;
+                    group.padding = Some(if bits == 0 {
+                        0
+                    } else {
+                        ((value << (64 - bits)) as i64) >> (64 - bits)
+                    });
+                }
                 _ => {}
             }
             self.seek(part.end)?;
@@ -591,7 +615,17 @@ pub(super) fn scan(
     path: &Path,
     h: &Header,
     cancel: &AtomicBool,
+    progress: impl FnMut(u8),
+) -> Result<Index, String> {
+    scan_with(path, h, cancel, progress, truehd::Scan::Off)
+}
+
+pub(super) fn scan_with(
+    path: &Path,
+    h: &Header,
+    cancel: &AtomicBool,
     mut progress: impl FnMut(u8),
+    mut audio: truehd::Scan<'_, '_>,
 ) -> Result<Index, String> {
     if h.clusters == 0 {
         return Err(invalid("没有媒体块"));
@@ -609,6 +643,7 @@ pub(super) fn scan(
     let mut packets = 0usize;
     let mut last_percent = 0;
     let mut elements = 0usize;
+    let mut audio_buffer = Vec::new();
     while r.pos < h.segment_end {
         cancelled(cancel)?;
         let percent = ((r.pos as u128 * 100) / h.segment_end as u128) as u8;
@@ -719,6 +754,40 @@ pub(super) fn scan(
                         return Err(invalid("视频关键帧时间倒退"));
                     }
                     index.keys.push((timestamp, stats.frames));
+                    if let truehd::Scan::Locate(source) = &mut audio {
+                        source.keyframe(timestamp)?;
+                    }
+                }
+                if track.true_hd() && !matches!(audio, truehd::Scan::Off) {
+                    if track.unusual_timing
+                        || track.delay != 0
+                        || (group.padding.unwrap_or(0) != 0
+                            && matches!(audio, truehd::Scan::Locate(_)))
+                        || group.extra.is_some()
+                        || track.compression != Compression::Plain
+                        || block.end - r.pos > MAX_PACKET
+                    {
+                        return Err(truehd::failure("轨道存在特殊计时、压缩或附加数据"));
+                    }
+                    // The lace count byte was already consumed above. Save only
+                    // block locations on the source pass, never a whole track.
+                    let entry = truehd::Block {
+                        start: timestamp,
+                        offset: r.pos,
+                        len: (block.end - r.pos) as u32,
+                        frames: frames as u16,
+                        lacing: flags & 6,
+                    };
+                    match &mut audio {
+                        truehd::Scan::Locate(source) => source.block(id, entry)?,
+                        truehd::Scan::Check(audit) => {
+                            audio_buffer.resize(entry.len as usize, 0);
+                            r.file.read_exact(&mut audio_buffer).map_err(invalid)?;
+                            r.pos = block.end;
+                            audit.block(id, entry, &audio_buffer, group.padding.unwrap_or(0))?;
+                        }
+                        truehd::Scan::Off => unreachable!(),
+                    }
                 }
                 if track.subtitle() {
                     packets += 1;
@@ -741,7 +810,7 @@ pub(super) fn scan(
                     });
                 }
                 if (track.flac() || track.subtitle() || index.anchor == Some(id))
-                    && (track.unusual_timing || track.delay != 0 || group.padding)
+                    && (track.unusual_timing || track.delay != 0 || group.padding.unwrap_or(0) != 0)
                 {
                     return Err(invalid(format!(
                         "轨道 {} 使用特殊时间缩放、编解码延迟或裁尾，无法无损对齐",

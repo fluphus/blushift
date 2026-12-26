@@ -146,6 +146,7 @@ mod tests {
                 .collect(),
             total_duration_ns: Some(7300 * MS),
             source_duration_ns: Some(8008 * MS),
+            true_hd_preroll: false,
         }
     }
 

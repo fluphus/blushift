@@ -1313,8 +1313,9 @@ pub async fn player_screenshot(
 pub async fn chapter_scan(
     source: String,
     mpls_id: Option<serde_json::Value>,
-) -> Result<chapter_menu::ChapterScanDto, String> {
-    run_blocking(move || chapter_menu::chapter_scan(source, mpls_id)).await
+    for_split: Option<bool>,
+) -> Result<chapter_menu::ChapterScanResponse, String> {
+    run_blocking(move || chapter_menu::chapter_scan_for_ipc(source, mpls_id, for_split)).await
 }
 
 #[tauri::command]

@@ -34,6 +34,10 @@ For multiple drives, enable **Auto Backup** and choose an action on each drive. 
 
 **Splitting an MKV with FLAC audio** works on desktop, in the WebUI and from the CLI. Blushift copies the video, cuts FLAC at the actual video boundaries and verifies the lossless audio. A subtitle that spans a cut continues in the next episode, including Blu-ray PGS. Use the built-in installer on Windows x64. On Linux, install `flac` and MKVToolNix with `mkvextract` on the host. The Docker image includes both. See [tools and setup](docs/DEPENDENCIES.md).
 
+**Concerts and manual cuts.** Start with the disc or MKV chapters. In **Manual cuts**, drag a marker, use the arrow keys or enter a time. An MKV without chapters opens on a blank timeline. The [CLI](linux-headless/README.md#manual-cuts-and-truehd) accepts repeated `split --cut` times. Video cuts follow keyframes.
+
+**Preserve the start of TrueHD audio** is on by default. When a cut falls between sync points, Blushift copies a short stretch of the original audio for the decoder, keeping any Atmos data intact. In mpv, open the MKV directly. In VLC, open the **.m3u8 playlist** beside the files or download a track’s **.m3u** from the WebUI. Players that ignore pre-roll markers may play the end of the previous track. To rejoin the original audio packets without overlap, turn the option off or use `--no-truehd-preroll`.
+
 ## Build from source
 
 Use current stable Rust, Node.js 22.18 or later in the 22.x line, and npm. The desktop app also needs the [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/) for your platform. Run each example from the repository root.

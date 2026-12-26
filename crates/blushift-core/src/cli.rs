@@ -9,9 +9,10 @@
 //! - `probe --source <iso:...|file:...> [--human] [--sha256] [--json]`
 //! - `rip|export --source ... --output DIR --mode mkv|backup [--title all|ID]
 //!   [--cache-mb N] [--minlength S] [--makemkv PATH] [--dry-run] [--json]`
-//! - `chapter scan --source <PATH|file:...|iso:...> [--mpls ID] [--json]`
+//! - `chapter scan --source <PATH|file:...|iso:...> [--mpls ID] [--for-split] [--json]`
 //! - `chapter apply --mkv PATH --chapters <JSON_PATH|-> [--mkvpropedit PATH] [--dry-run] [--json]`
-//! - `split --plan <JSON_PATH|-> [--mkvmerge PATH] [--flac PATH] [--dry-run] [--json]`
+//! - `split (--plan <JSON_PATH|-> | --mkv <MKV> --output-dir <DIR> --cut <TIME> [--cut ...])`
+//!   `[--truehd-preroll | --no-truehd-preroll] [--mkvmerge PATH] [--flac PATH] [--dry-run] [--json]`
 //! - `config validate --file <PATH|-> [--json]`
 //! - `tools [--json]`, `paths [--json]`, `capabilities [--json]`, `schema [--json]`
 //! - `--help`, `--version`
@@ -39,7 +40,7 @@ use crate::bd_source;
 use crate::capability::{self, HostKind};
 use crate::chapter::apply::{self as chapter_apply, ChapterEntry, MkvpropeditEnv};
 use crate::chapter::mpls::{self, IsoPlaylistProvider};
-use crate::chapter::split::{self, MkvSplitRequestDto, MkvmergeEnv};
+use crate::chapter::split::{self, MkvmergeEnv};
 use crate::chapter::udf_iso;
 use crate::chapter::{scan_dto_from_result, ChapterScanDto, SystemCommandRunner};
 use crate::headless::codes as headless_codes;
@@ -50,6 +51,8 @@ use crate::platform::file_source::{
 };
 use crate::platform::paths::{EnvMap, OsFamily, PlatformPaths};
 use crate::platform::tools::{self, Tool, ToolEnv};
+
+mod split_input;
 
 /// Successful exit code.
 pub const EXIT_OK: i32 = 0;
@@ -248,7 +251,7 @@ fn dispatch(
 
 #[derive(Debug, Default)]
 struct ParsedOptions {
-    values: BTreeMap<String, String>,
+    values: BTreeMap<String, Vec<String>>,
     flags: BTreeSet<String>,
     positionals: Vec<String>,
 }
@@ -259,7 +262,11 @@ impl ParsedOptions {
     }
 
     fn value(&self, name: &str) -> Option<&str> {
-        self.values.get(name).map(String::as_str)
+        self.values(name).first().map(String::as_str)
+    }
+
+    fn values(&self, name: &str) -> &[String] {
+        self.values.get(name).map(Vec::as_slice).unwrap_or_default()
     }
 
     fn require(&self, name: &str, usage: &str) -> Result<&str, CliOutcome> {
@@ -272,6 +279,16 @@ impl ParsedOptions {
 fn parse_options(
     args: &[String],
     value_flags: &[&str],
+    flag_names: &[&str],
+    usage: &str,
+) -> Result<ParsedOptions, CliOutcome> {
+    parse_options_with_repeats(args, value_flags, &[], flag_names, usage)
+}
+
+fn parse_options_with_repeats(
+    args: &[String],
+    value_flags: &[&str],
+    repeatable_flags: &[&str],
     flag_names: &[&str],
     usage: &str,
 ) -> Result<ParsedOptions, CliOutcome> {
@@ -297,7 +314,8 @@ fn parse_options(
                 Some((name, value)) => (name, Some(value.to_string())),
                 None => (rest, None),
             };
-            if value_flags.contains(&name) {
+            let repeatable = repeatable_flags.contains(&name);
+            if repeatable || value_flags.contains(&name) {
                 let value = match inline {
                     Some(value) => value,
                     None => {
@@ -322,13 +340,19 @@ fn parse_options(
                         value
                     }
                 };
-                if value.trim().is_empty() || parsed.values.contains_key(name) {
+                let values = parsed.values.entry(name.to_string()).or_default();
+                if value.trim().is_empty() || (!repeatable && !values.is_empty()) {
+                    let reason = if repeatable {
+                        "不能为空"
+                    } else {
+                        "不能为空或重复指定"
+                    };
                     return Err(CliOutcome::fail(
                         EXIT_USAGE,
-                        format!("[CLI_INVALID_ARGUMENT] `--{name}` 的值不能为空或重复指定。\n{usage}"),
+                        format!("[CLI_INVALID_ARGUMENT] `--{name}` 的值{reason}。\n{usage}"),
                     ));
                 }
-                parsed.values.insert(name.to_string(), value);
+                values.push(value);
             } else if name == "help" || flag_names.contains(&name) {
                 if inline.is_some() {
                     return Err(CliOutcome::fail(
@@ -431,6 +455,7 @@ fn error_hint(code: &str, exit_code: i32, program: &str) -> Option<String> {
             "请修复 MKVToolNix，或用 --mkvmerge 指定包含 mkvextract 的同一套安装。".to_string()
         }
         "FLAC_NOT_FOUND" => "请安装 flac，或用 --flac PATH 指定可执行文件。".to_string(),
+        "MKV_SPLIT_TRUEHD_FAILED" => TRUE_HD_RETRY_HINT.to_string(),
         "MKVPROPEDIT_NOT_FOUND" | "MKVMERGE_NOT_FOUND" | "MAKEMKV_MISSING" => {
             format!("安装 MKVToolNix/MakeMKV，或用 --mkvpropedit/--mkvmerge/--makemkv 指定可执行文件；`{program} schema --json` 列出了对应 flags。")
         }
@@ -583,9 +608,10 @@ pub fn help_text(program: &str) -> String {
            {program} probe --source <iso:...|file:...> [--human] [--sha256] [--json]\n\
            {program} rip --source <...> --output DIR [--mode mkv] [--title all|ID] [--cache-mb N] [--dry-run] [--json]\n\
            {program} export --source <...> --output DIR [--mode mkv] [--dry-run] [--json]\n\
-           {program} chapter scan --source <PATH|file:...|iso:...> [--mpls ID] [--json]\n\
+           {program} chapter scan --source <PATH|file:...|iso:...> [--mpls ID] [--for-split] [--json]\n\
            {program} chapter apply --mkv PATH --chapters <JSON_PATH|-> [--mkvpropedit PATH] [--dry-run] [--json]\n\
-           {program} split --plan <JSON_PATH|-> [--mkvmerge PATH] [--flac PATH] [--dry-run] [--json]\n\
+           {program} {SPLIT_PLAN_USAGE} {SPLIT_OPTIONS}\n\
+           {program} {SPLIT_CUT_USAGE} {SPLIT_OPTIONS}\n\
            {program} config validate --file <PATH|-> [--json]\n\
            {program} tools [--json]\n\
            {program} paths [--json]\n\
@@ -599,6 +625,7 @@ pub fn help_text(program: &str) -> String {
          - `chapter scan` 直接读取 BDMV 目录、已挂载盘根（如 `G:\\`、`/media/...`），\
            并内置纯 Rust UDF 1.02–2.60（含 Blu-ray metadata partition）读取 `.iso` / `iso:`，\
            无需挂载。{CHAPTER_SCAN_PATH_HELP}\n\
+         - `split --cut` 无需内嵌章节。两种拆分模式均默认保留 TrueHD 起音，使用 `--no-truehd-preroll` 关闭，`--truehd-preroll` 开启。{TRUE_HD_PREROLL_HELP}\n\
          - 变更类命令的 `--dry-run` 只校验并显示计划，不执行命令或写入目标文件。\n\
            `rip/export --dry-run` 缺少 MakeMKV 时显示 `<makemkvcon>` 并警告，实际执行返回退出码 4。\n\
          - `--json` 时 stdout 始终是一个 JSON 文档：成功含 `\"ok\": true`，失败为\n\
@@ -1163,12 +1190,12 @@ fn command_chapter(args: &[String], context: &CliContext, stdin: Option<&str>) -
         );
     };
     match subcommand.as_str() {
-        "scan" => chapter_scan(&args[1..], scan_chapters, ""),
+        "scan" => chapter_scan(&args[1..], |source, mpls, _| scan_chapters(source, mpls), ""),
         "apply" => chapter_apply_command(&args[1..], context, stdin, |path, chapters, env| {
             chapter_apply::apply_chapters(path, chapters, env, &SystemCommandRunner)
         }),
         "--help" | "-h" | "help" => CliOutcome::ok(
-            "用法：\n  chapter scan --source <PATH|file:...|iso:...> [--mpls ID] [--json]\n  \
+            "用法：\n  chapter scan --source <PATH|file:...|iso:...> [--mpls ID] [--for-split] [--json]\n  \
              chapter apply --mkv PATH --chapters <JSON_PATH|-> [--mkvpropedit PATH] [--dry-run] [--json]\n",
         ),
         other => CliOutcome::fail(
@@ -1179,7 +1206,9 @@ fn command_chapter(args: &[String], context: &CliContext, stdin: Option<&str>) -
 }
 
 const CHAPTER_SCAN_USAGE: &str =
-    "用法：chapter scan --source <PATH|file:...|iso:...> [--mpls ID] [--json]";
+    "用法：chapter scan --source <PATH|file:...|iso:...> [--mpls ID] [--for-split] [--json]";
+const CHAPTER_SPLIT_HELP: &str =
+    "拆分前读取 MKV 时长和轨道信息，允许没有内嵌章节的文件。已有章节仍会校验。";
 const CHAPTER_SCAN_PATH_HELP: &str =
     "CLI 支持绝对路径及相对当前工作目录的路径，含 file:/iso: 前缀。WebUI 的 chapter_scan 要求 NAS 主机绝对路径。";
 
@@ -1212,7 +1241,7 @@ pub fn scan_chapters(source: &str, mpls_id: Option<&str>) -> Result<ChapterScanD
 pub fn chapter_scan_with(
     args: &[String],
     program: &str,
-    scan: impl FnOnce(&str, Option<&str>) -> Result<ChapterScanDto, String>,
+    scan: impl FnOnce(&str, Option<&str>, bool) -> Result<ChapterScanDto, String>,
     extra_help: &str,
 ) -> CliOutcome {
     let json_mode = args
@@ -1228,13 +1257,13 @@ pub fn chapter_scan_with(
 
 fn chapter_scan(
     args: &[String],
-    scan: impl FnOnce(&str, Option<&str>) -> Result<ChapterScanDto, String>,
+    scan: impl FnOnce(&str, Option<&str>, bool) -> Result<ChapterScanDto, String>,
     extra_help: &str,
 ) -> CliOutcome {
     let parsed = match parse_options(
         args,
         &["source", "mpls"],
-        &["json", "help"],
+        &["json", "help", "for-split"],
         CHAPTER_SCAN_USAGE,
     ) {
         Ok(parsed) => parsed,
@@ -1244,7 +1273,7 @@ fn chapter_scan(
         return CliOutcome::ok(format!(
             "{CHAPTER_SCAN_USAGE}\n\
              --source 接受 BDMV/PLAYLIST 目录、盘根（如 `G:\\`）或 ISO 镜像。\n\
-             省略 --mpls 时自动选择最长标题。\n{CHAPTER_SCAN_PATH_HELP}\n{extra_help}"
+             省略 --mpls 时自动选择最长标题。\n{CHAPTER_SCAN_PATH_HELP}\n{extra_help}\n--for-split {CHAPTER_SPLIT_HELP}"
         ));
     }
     if let Err(outcome) = no_positionals(&parsed, CHAPTER_SCAN_USAGE) {
@@ -1254,7 +1283,7 @@ fn chapter_scan(
         Ok(value) => value,
         Err(outcome) => return outcome,
     };
-    let dto = match scan(source, parsed.value("mpls")) {
+    let dto = match scan(source, parsed.value("mpls"), parsed.flag("for-split")) {
         Ok(dto) => dto,
         Err(error) if error.starts_with("[CLI_INVALID_ARGUMENT]") => {
             return CliOutcome::fail(EXIT_USAGE, format!("{error}\n{CHAPTER_SCAN_USAGE}"));
@@ -1262,7 +1291,7 @@ fn chapter_scan(
         Err(error) => return CliOutcome::fail(chapter_error_code(&error), error),
     };
     if parsed.flag("json") {
-        let value = match serde_json::to_value(&dto) {
+        let value = match serde_json::to_value(crate::chapter::ChapterScanResponse::from(dto)) {
             Ok(value) => value,
             Err(error) => {
                 return CliOutcome::fail(
@@ -1281,6 +1310,21 @@ fn chapter_scan(
             human_ns(dto.total_duration_ns),
             dto.chapters.len()
         ));
+        if parsed.flag("for-split") {
+            if let (Some(flac), Some(subtitles)) = (&dto.flac_track_ids, &dto.subtitle_track_ids) {
+                text.push_str(&format!(
+                    "轨道 ID（从 0 开始） · TrueHD {:?} · FLAC {flac:?} · 字幕 {subtitles:?}\n",
+                    dto.true_hd_track_ids
+                ));
+            } else {
+                text.push_str("无法预读轨道表，导出时将重新检查。\n");
+            }
+            if dto.chapters.is_empty() {
+                text.push_str(
+                    "可用 split --mkv <MKV> --output-dir <DIR> --cut <时间> 指定切点。\n",
+                );
+            }
+        }
         for (chapter, name) in dto.chapters.iter().zip(&dto.embedded_names) {
             text.push_str(&format!(
                 "  {:02}. {}  {}\n",
@@ -1604,8 +1648,21 @@ fn human_ns(ns: u64) -> String {
 // split
 // ---------------------------------------------------------------------------
 
-const SPLIT_USAGE: &str =
-    "用法：split --plan <JSON_PATH|-> [--mkvmerge PATH] [--flac PATH] [--dry-run] [--json]";
+const SPLIT_PLAN_USAGE: &str = "split --plan <JSON_PATH|->";
+const SPLIT_CUT_USAGE: &str =
+    "split --mkv <MKV> --output-dir <DIR> --cut <HH:MM:SS[.fffffffff]|seconds> [--cut ...]";
+const SPLIT_OPTIONS: &str =
+    "[--truehd-preroll | --no-truehd-preroll] [--mkvmerge PATH] [--flac PATH] [--dry-run] [--json]";
+const SPLIT_CUT_HELP: &str = "手动切点无需内嵌章节。时间用 HH:MM:SS 或秒数，均可带 1 至 9 位小数。切点须大于 0、严格递增、早于文件末尾且不超过 100 小时。";
+const TRUE_HD_RETRY_HINT: &str =
+    "加上 --no-truehd-preroll 可按原轨拆分，单独播放时可能听不到开头的声音。";
+const TRUE_HD_PREROLL_HELP: &str = "从前一个主同步点补入 TrueHD 原始数据，标记为仅供解码预读。mpv 可直接打开 MKV，VLC 请打开随附的 .m3u8。忽略标记的播放器可能播出前段尾音。视频仍按关键帧切分，保留原有 Atmos 数据，不保证 Atmos 直通。";
+const SPLIT_TIMING_HELP: &str =
+    "预览列出请求的时间范围。视频按关键帧切分，实际切点和预读时长需在执行时确认。";
+
+fn split_usage() -> String {
+    format!("{SPLIT_PLAN_USAGE} {SPLIT_OPTIONS}\n{SPLIT_CUT_USAGE} {SPLIT_OPTIONS}")
+}
 
 type CheckSplitInstallation = fn(&Path, &[(PathBuf, split::MkvmergeSource)]) -> Result<(), String>;
 
@@ -1633,37 +1690,50 @@ fn command_split(
     verify: CheckSplitInstallation,
     published: impl FnOnce(&split::MkvSplitResultDto),
 ) -> CliOutcome {
-    let parsed = match parse_options(
+    let usage = format!("用法：{}", split_usage());
+    let parsed = match parse_options_with_repeats(
         args,
-        &["plan", "mkvmerge", "flac"],
-        &["dry-run", "json", "help"],
-        SPLIT_USAGE,
+        &["plan", "mkv", "output-dir", "mkvmerge", "flac"],
+        &["cut"],
+        &[
+            "truehd-preroll",
+            "no-truehd-preroll",
+            "dry-run",
+            "json",
+            "help",
+        ],
+        &usage,
     ) {
         Ok(parsed) => parsed,
         Err(outcome) => return outcome,
     };
     if parsed.flag("help") {
-        return CliOutcome::ok(format!("{SPLIT_USAGE}\n"));
+        let help = format!(
+            "{usage}\n\n\
+             --plan 读取 JSON 文件或标准输入（-），不能与手动切点参数混用。\n\
+             {SPLIT_CUT_HELP}最多指定 {} 个 --cut。\n\
+             手动模式支持相对路径，从 0 连续切到文件末尾，依次生成 part-001.mkv、part-002.mkv 等，不覆盖已有文件。\n\
+             保留 TrueHD 起音默认开启。直接拼回原始音频包时，请用 --no-truehd-preroll 或在计划中设置 \"trueHdPreroll\": false。\n\
+             --truehd-preroll 开启，--no-truehd-preroll 关闭。两者互斥，优先于计划设置。{TRUE_HD_PREROLL_HELP}\n\
+             --dry-run 只检查计划和工具，不执行或写盘。{SPLIT_TIMING_HELP}\n\
+             示例：{} split --mkv movie.mkv --output-dir parts --cut 00:15:30.5 --cut 1800 --dry-run --json\n",
+            split::MAX_SPLIT_SEGMENTS - 1,
+            context.program_name,
+        );
+        return if parsed.flag("json") {
+            CliOutcome::ok(pretty_json(
+                &json!({"program": context.program_name, "help": help}),
+            ))
+        } else {
+            CliOutcome::ok(help)
+        };
     }
-    if let Err(outcome) = no_positionals(&parsed, SPLIT_USAGE) {
+    if let Err(outcome) = no_positionals(&parsed, &usage) {
         return outcome;
     }
-    let plan_path = match parsed.require("plan", SPLIT_USAGE) {
-        Ok(value) => value,
-        Err(outcome) => return outcome,
-    };
-    let text = match read_json_input(plan_path, stdin, "分割计划", "MKV_SPLIT_INPUT_INVALID") {
-        Ok(text) => text,
-        Err(error) => return CliOutcome::fail(EXIT_USAGE, error),
-    };
-    let request: MkvSplitRequestDto = match serde_json::from_str(&text) {
+    let request = match split_input::request(&parsed, stdin, &usage) {
         Ok(request) => request,
-        Err(error) => {
-            return CliOutcome::fail(
-                EXIT_USAGE,
-                format!("[MKV_SPLIT_INPUT_INVALID] 分割计划 JSON 解析失败：{error}"),
-            )
-        }
+        Err(outcome) => return outcome,
     };
 
     let mut env = MkvmergeEnv::from_platform_paths(&context.paths, &context.env);
@@ -1687,6 +1757,7 @@ fn command_split(
     }
 
     if parsed.flag("dry-run") {
+        let manual = parsed.value("mkv").is_some();
         let plan = match split::validate_and_build_plan(&request) {
             Ok(plan) => plan,
             Err(error) => return CliOutcome::fail(chapter_error_code(&error), error),
@@ -1707,7 +1778,11 @@ fn command_split(
                 return CliOutcome::fail(chapter_error_code(&error), error);
             }
         }
-        let (audio, subtitles) = match split::split_track_ids(&plan.source_mkv) {
+        let split::SplitTracks {
+            flac: audio,
+            subtitles,
+            true_hd,
+        } = match split::SplitTracks::inspect(&plan.source_mkv) {
             Ok(ids) => ids,
             Err(error) => return CliOutcome::fail(chapter_error_code(&error), error),
         };
@@ -1728,7 +1803,9 @@ fn command_split(
                 missing.push("flac")
             }
         }
-        let media_plan = !audio.is_empty() || !subtitles.is_empty();
+        let media_plan = !audio.is_empty()
+            || !subtitles.is_empty()
+            || (plan.true_hd_preroll && !true_hd.is_empty());
         let staging_dir = plan
             .output_dir
             .join(format!(".blushift-split-{}-dry-run", std::process::id()));
@@ -1738,16 +1815,21 @@ fn command_split(
             .as_ref()
             .map(|location| location.path.display().to_string())
             .unwrap_or_else(|| split::MKVMERGE_EXE.to_string());
-        let argv: Vec<String> =
-            split::build_mkvmerge_split_argv(&staging_output, &parts_argument, &plan.source_mkv);
-        let commandline = format!(
-            "{} {}",
-            program,
-            argv.iter()
-                .map(|argument| format!("\"{argument}\""))
-                .collect::<Vec<_>>()
-                .join(" ")
-        );
+        // Timeline inspection may change the split arguments or require several
+        // passes. Do not build or advertise a one-shot command in that case.
+        let argv = (!media_plan).then(|| {
+            split::build_mkvmerge_split_argv(&staging_output, &parts_argument, &plan.source_mkv)
+        });
+        let commandline = argv.as_ref().map(|args| {
+            format!(
+                "{} {}",
+                program,
+                args.iter()
+                    .map(|argument| format!("\"{argument}\""))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            )
+        });
         let expected_outputs: Vec<String> = plan
             .segments
             .iter()
@@ -1766,6 +1848,16 @@ fn command_split(
         }
         if !audio.is_empty() && env.flac_path.is_none() {
             warnings.push("请安装 flac 或传入 --flac PATH。".to_string())
+        }
+        if manual && plan.source_duration_ns.is_none() {
+            warnings.push(
+                "文件头未提供可用时长，预览无法确认最后一个切点是否早于文件末尾。".to_string(),
+            );
+        }
+        if plan.true_hd_preroll && !true_hd.is_empty() {
+            warnings.push(TRUE_HD_PREROLL_HELP.to_string());
+        } else if parsed.flag("truehd-preroll") && true_hd.is_empty() {
+            warnings.push("未检测到 TrueHD 音轨，无法应用 --truehd-preroll。".to_string());
         }
         if parsed.flag("json") {
             let segments: Vec<Value> = plan
@@ -1800,11 +1892,14 @@ fn command_split(
                 "missingTools":missing,
                 "flacTrackIds":audio,
                 "subtitleTrackIds":subtitles,
+                "trueHdPreroll": plan.true_hd_preroll,
+                "trueHdTrackIds": true_hd,
+                "timingNote": SPLIT_TIMING_HELP,
                 "mkvextractPath":extract,
                 "flacPath":env.flac_path,
                 "strategy": if media_plan {"inspectTimeline"} else {"remux"},
-                "argv": (!media_plan).then_some(argv),
-                "commandline": (!media_plan).then_some(commandline),
+                "argv": argv,
+                "commandline": commandline,
                 "warnings": warnings,
             });
             return CliOutcome::ok(pretty_json(&value));
@@ -1814,6 +1909,17 @@ fn command_split(
         text.push_str(&format!("源：{}\n", plan.source_mkv.display()));
         text.push_str(&format!("输出目录：{}\n", plan.output_dir.display()));
         text.push_str(&format!("parts: {}\n", plan.parts_spec));
+        if !true_hd.is_empty() {
+            text.push_str(&format!(
+                "保留 TrueHD 起音：{}，轨道 ID：{true_hd:?}\n",
+                if plan.true_hd_preroll {
+                    "开启"
+                } else {
+                    "关闭"
+                }
+            ));
+        }
+        text.push_str(&format!("{SPLIT_TIMING_HELP}\n"));
         match tool.as_ref() {
             Some(location) => text.push_str(&format!(
                 "工具：{}（来源：{}）\n",
@@ -1822,15 +1928,15 @@ fn command_split(
             )),
             None => text.push_str(&format!("工具：未找到 {}\n", split::MKVMERGE_EXE)),
         }
-        if media_plan {
+        if let Some(commandline) = commandline {
+            text.push_str(&format!("命令：{commandline}\n"));
+        } else {
             text.push_str(&format!(
-                "FLAC 音轨 {} 条，待检查字幕 {} 条。执行时将按实际切点无损分割。\n所需工具：{}\n",
+                "FLAC 音轨 {} 条，待检查字幕 {} 条。执行时将检查媒体时间轴。\n所需工具：{}\n",
                 audio.len(),
                 subtitles.len(),
                 required.join(", ")
             ));
-        } else {
-            text.push_str(&format!("命令：{commandline}\n"));
         }
         text.push_str("预期输出：\n");
         for segment in &plan.segments {
@@ -1839,6 +1945,14 @@ fn command_split(
                 segment.file_name,
                 segment.target_path.display()
             ));
+            if manual {
+                let start = chapter_apply::format_chapter_time_ns(segment.start_ns());
+                let end = segment
+                    .end_ns()
+                    .map(chapter_apply::format_chapter_time_ns)
+                    .unwrap_or_else(|| "文件末尾".to_string());
+                text.push_str(&format!("    请求范围 {start} 至 {end}\n"));
+            }
         }
         for warning in &warnings {
             text.push_str(&format!("提示：{warning}\n"));
@@ -1854,6 +1968,14 @@ fn command_split(
             Ok(result) => {
                 published(&result);
                 result
+            }
+            Err(error)
+                if !parsed.flag("json") && error.starts_with("[MKV_SPLIT_TRUEHD_FAILED]") =>
+            {
+                return CliOutcome::fail(
+                    chapter_error_code(&error),
+                    format!("{error}\n{TRUE_HD_RETRY_HINT}"),
+                );
             }
             Err(error) => return CliOutcome::fail(chapter_error_code(&error), error),
         };
@@ -1873,8 +1995,29 @@ fn command_split(
         }
         return CliOutcome::ok(pretty_json(&value));
     }
+    CliOutcome::ok(human_split_result(&result, request.true_hd_preroll))
+}
+
+fn human_split_result(result: &split::MkvSplitResultDto, preroll_requested: bool) -> String {
     let mut text = result.message.clone();
     text.push('\n');
+    if preroll_requested {
+        let longest = result
+            .outputs
+            .iter()
+            .filter_map(|output| output.true_hd_lead_ns)
+            .max();
+        if let Some(longest) = longest {
+            if longest == 0 {
+                text.push_str("各段 TrueHD 起点均无需预读，直接打开 MKV 即可。\n");
+            } else {
+                text.push_str("已保留 TrueHD 起音和原有 Atmos 数据，不保证 Atmos 直通。mpv 可直接打开 MKV。忽略预读标记的播放器可能播出前段尾音。\n");
+            }
+        }
+    }
+    if let Some(path) = &result.vlc_playlist_path {
+        text.push_str(&format!("VLC 播放列表：{path}\n"));
+    }
     if result.flac_track_count != 0 || result.subtitle_track_count != 0 {
         text.push_str(&format!(
             "无损重编码 FLAC 音轨 {} 条，调整跨段字幕 {} 条。\n",
@@ -1888,11 +2031,18 @@ fn command_split(
             human_bytes(output.size_bytes),
             output.path
         ));
+        if let Some(ns) = output.true_hd_lead_ns.filter(|&n| n > 0) {
+            text.push_str(&format!("    TrueHD 预读 {} ms", ns as f64 / 1_000_000.0));
+            if let Some(start) = output.vlc_start_ns {
+                text.push_str(&format!("，VLC 起播位置 {:.6} s", start as f64 / 1e9));
+            }
+            text.push('\n');
+        }
     }
     for warning in &result.warnings {
         text.push_str(&format!("提示：{warning}\n"));
     }
-    CliOutcome::ok(text)
+    text
 }
 
 // ---------------------------------------------------------------------------
@@ -2065,7 +2215,7 @@ fn command_capabilities(args: &[String], _context: &CliContext) -> CliOutcome {
     ));
     text.push_str(&format!(
         "特性：playback={} menuCapture={} driveControl={} depsInstall={} nativeDialog={} \
-         externalMediaHandoff={} titleThumbnails={} chapterTools={} mkvSplit={} mkvSplitFlac={} mkvSplitSubtitles={} metadataScrape={}\n",
+         externalMediaHandoff={} titleThumbnails={} chapterTools={} mkvSplit={} mkvSplitFlac={} mkvSplitSubtitles={} mkvSplitTrueHdPreroll={} metadataScrape={}\n",
         snapshot.features.playback,
         snapshot.features.menu_capture,
         snapshot.features.drive_control,
@@ -2077,6 +2227,7 @@ fn command_capabilities(args: &[String], _context: &CliContext) -> CliOutcome {
         snapshot.features.mkv_split,
         snapshot.features.mkv_split_flac,
         snapshot.features.mkv_split_subtitles,
+        snapshot.features.mkv_split_true_hd_preroll,
         snapshot.features.metadata_scrape,
     ));
     CliOutcome::ok(text)
@@ -2503,12 +2654,17 @@ fn split_plan_input_schema() -> Value {
             "totalDurationNs": {
                 "type": ["integer", "null"],
                 "minimum": 0,
-                "description": "可选总时长；用于把 EOF 容差内的终点视为开放结尾",
+                "description": "可选播放列表时长，仅用于诊断。范围校验使用源 MKV 文件头提供的时长。",
             },
             "overwrite": {
                 "type": "boolean",
                 "default": false,
                 "description": "false 时目标已存在会以 MKV_SPLIT_EXISTS 失败",
+            },
+            "trueHdPreroll": {
+                "type": "boolean",
+                "default": split::default_true_hd_preroll(),
+                "description": TRUE_HD_PREROLL_HELP,
             },
         },
         "example": {
@@ -2525,6 +2681,7 @@ fn split_plan_input_schema() -> Value {
                 },
             ],
             "overwrite": false,
+            "trueHdPreroll": split::default_true_hd_preroll(),
         },
     })
 }
@@ -2556,6 +2713,16 @@ pub fn schema_document(program: &str) -> Value {
         ]
     };
 
+    let mut cut_flag = schema_flag(
+        "--cut",
+        false,
+        "string",
+        &format!(
+            "{SPLIT_CUT_HELP}与 --mkv 和 --output-dir 一起使用，需指定 1 至 {} 个切点。",
+            split::MAX_SPLIT_SEGMENTS - 1
+        ),
+    );
+    cut_flag["repeatable"] = json!(true);
     let commands = vec![
         schema_command_entry(
             "probe",
@@ -2599,7 +2766,7 @@ pub fn schema_document(program: &str) -> Value {
         ),
         schema_command_entry(
             "chapter scan",
-            "chapter scan --source <PATH|file:...|iso:...> [--mpls ID] [--json]",
+            "chapter scan --source <PATH|file:...|iso:...> [--mpls ID] [--for-split] [--json]",
             &format!(
                 "只读扫描 BDMV 目录、盘根或 ISO 中的 MPLS 章节时间戳。\
                  内置 UDF 1.02–2.60（含 Blu-ray metadata partition）直接读取 `.iso` 镜像。\
@@ -2616,6 +2783,7 @@ pub fn schema_document(program: &str) -> Value {
                     "BDMV 目录、盘根或 `.iso` 镜像。支持相对路径及 file:/iso: 前缀。",
                 ),
                 schema_flag("--mpls", false, "string", "指定 playlist ID（默认自动选择最长标题）"),
+                schema_flag("--for-split", false, "boolean", CHAPTER_SPLIT_HELP),
                 json_flag(),
                 help_flag(),
             ],
@@ -2653,27 +2821,40 @@ pub fn schema_document(program: &str) -> Value {
         ),
         schema_command_entry(
             "split",
-            "split --plan <JSON_PATH|-> [--mkvmerge PATH] [--flac PATH] [--dry-run] [--json]",
-            "按实际切点无损分割 MKV，自动处理 FLAC 和跨段字幕。预演只读取文件头、检查工具和计划，不执行工具。",
+            &split_usage(),
+            "用 --plan 或手动切点分割 MKV，自动处理 FLAC 和跨段字幕。手动模式从 0 连续切到文件末尾，生成 part-001.mkv 等文件，不覆盖已有文件。",
             true,
             true,
             true,
             vec![
                 schema_flag(
                     "--plan",
-                    true,
+                    false,
                     "json_file_or_stdin",
-                    "MkvSplitRequestDto JSON 文件路径；`-` 从 stdin 读取",
+                    "MkvSplitRequestDto JSON 文件路径，`-` 从 stdin 读取。不能与 --mkv、--output-dir 或 --cut 混用。",
                 ),
+                schema_flag("--mkv", false, "path", "手动模式必填的源 MKV，支持相对路径"),
+                schema_flag("--output-dir", false, "path", "手动模式必填的输出目录，支持相对路径"),
+                cut_flag,
+                schema_flag(
+                    "--truehd-preroll", false, "boolean",
+                    &format!("默认开启，可覆盖计划中的 false。与 --no-truehd-preroll 互斥。{TRUE_HD_PREROLL_HELP}执行结果中 outputs[].trueHdLeadNs 表示预读区间，outputs[].vlcStartNs 是仅供 VLC 的起播位置，单位均为纳秒。生成列表后返回 vlcPlaylistPath。"),
+                ),
+                schema_flag("--no-truehd-preroll", false, "boolean", "关闭 TrueHD 起音保护，保留无重叠的原始音频包。优先于计划设置，与 --truehd-preroll 互斥。"),
                 schema_flag("--mkvmerge", false, "path", "显式 mkvmerge 可执行文件"),
                 schema_flag("--flac", false, "path", "指定 flac 编解码程序的绝对路径，仅含 FLAC 的文件需要"),
-                schema_flag("--dry-run", false, "boolean", "只检查轨道、所需工具和预期输出。单次封装时另返回 argv"),
+                schema_flag(
+                    "--dry-run", false, "boolean",
+                    &format!("只检查文件头、所需工具和预期输出。返回 trueHdPreroll 请求值和 trueHdTrackIds，单次封装时另返回 argv。{SPLIT_TIMING_HELP}"),
+                ),
                 json_flag(),
                 help_flag(),
             ],
             vec![
                 example("split --plan plan.json --dry-run --json"),
                 example("split --plan - --dry-run --json"),
+                example("split --mkv movie.mkv --output-dir parts --cut 00:15:30.5 --cut 1800 --dry-run --json"),
+                example("split --mkv movie.mkv --output-dir parts --cut 900.25 --no-truehd-preroll --dry-run --json"),
             ],
         ),
         schema_command_entry(
@@ -2795,6 +2976,8 @@ mod tests {
     use std::fs;
     use std::sync::Mutex;
 
+    mod split_cases;
+
     fn test_paths(root: &Path) -> PlatformPaths {
         let env = EnvMap::from_pairs([
             (
@@ -2895,6 +3078,11 @@ mod tests {
         assert!(help.stdout.contains("--chapters <JSON_PATH|->"));
         assert!(help.stdout.contains("--dry-run"));
         assert!(help.stdout.contains("split --plan <JSON_PATH|->"));
+        assert!(help
+            .stdout
+            .contains("split --mkv <MKV> --output-dir <DIR> --cut"));
+        assert!(help.stdout.contains("--truehd-preroll"));
+        assert!(help.stdout.contains("--no-truehd-preroll"));
         assert!(help.stdout.contains("config validate --file <PATH|->"));
         assert!(help.stdout.contains("schema [--json]"));
         // P1-2：帮助文本必须说明 chapter scan 的原生 .iso UDF 支持。
@@ -3851,6 +4039,34 @@ mod tests {
         assert!(apply_flags.contains(&"--dry-run"));
         let split = find("split");
         assert_eq!(split["supports_stdin"], true);
+        let split_flags = split["flags"].as_array().expect("split flags");
+        for name in [
+            "--plan",
+            "--mkv",
+            "--output-dir",
+            "--cut",
+            "--truehd-preroll",
+            "--no-truehd-preroll",
+        ] {
+            let flag = split_flags
+                .iter()
+                .find(|flag| flag["name"] == name)
+                .expect(name);
+            assert_eq!(flag["required"], false, "{name}");
+            if name == "--cut" {
+                assert_eq!(flag["repeatable"], true);
+                assert_eq!(flag["value_type"], "string");
+            }
+        }
+        assert!(split["examples"]
+            .as_array()
+            .expect("examples")
+            .iter()
+            .any(|example| {
+                example
+                    .as_str()
+                    .is_some_and(|line| line.matches("--cut ").count() == 2)
+            }));
         let config = find("config validate");
         assert_eq!(config["supports_stdin"], true);
 
@@ -3867,6 +4083,9 @@ mod tests {
             schemas["split_plan"]["required"],
             json!(["sourceMkv", "outputDir", "segments"])
         );
+        let preroll = &schemas["split_plan"]["properties"]["trueHdPreroll"];
+        assert_eq!(preroll["type"], "boolean");
+        assert_eq!(preroll["default"], true);
         assert_eq!(
             schemas["split_plan"]["properties"]["segments"]["items"]["properties"]["ranges"]
                 ["items"]["properties"]["startNs"]["type"],

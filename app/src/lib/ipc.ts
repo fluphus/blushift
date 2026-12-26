@@ -1113,13 +1113,15 @@ export function makemkvRipStatus(): Promise<BdRipJobStatusDto> {
  *   （兼容抓取页的 `iso:`/`file:` 前缀）；
  * - `mplsId`：直接用标题表的 `sourceMpls`（数字 `800` 或 `"00800"`/`"00800.mpls"`）；
  *   省略/`null` = 自动选最长播放列表（单主轨初选）；
+ * - `forSplit`：仅拆分工具读取目标 MKV 时请求无内嵌章节的时间轴；
  * - 失败 reject 为 `[MPLS_*]` 中文说明（源不存在/ISO 内没有 PLAYLIST/ID 不匹配等）。
  */
 export function chapterScan(
   source: string,
   mplsId: number | string | null = null,
+  forSplit = false,
 ): Promise<ChapterScanDto> {
-  return invoke<ChapterScanDto>("chapter_scan", { source, mplsId });
+  return invoke<ChapterScanDto>("chapter_scan", { source, mplsId, ...(forSplit && { forSplit: true }) });
 }
 
 /**
@@ -1247,9 +1249,9 @@ export function chapterSetToolDirectory(directory: string | null): Promise<Chapt
 }
 
 /**
- * 按 MPLS 或内嵌章节拆分 MKV。后端按实际视频切点处理 FLAC 和跨集字幕。
+ * 按 MPLS、内嵌章节或手动切点拆分 MKV。后端按实际视频切点处理 FLAC 和跨集字幕。
  *
- * - `segments[].ranges[].startNs/endNs` 必须来自 {@link chapterScan}；前端不得输入任意时间；
+ * - 手动切点限于 {@link chapterScan} 返回的时间轴内，不改动源文件章节；
  * - 一段输出可包含多个不连续范围（PlayItem 合并会保留多段拷贝）；
  * - 失败 reject 为 `[CODE] 说明`，用 `lib/mkvSplit.ts::describeMkvSplitError` 配提示；
  * - 进度监听 {@link MKV_SPLIT_PROGRESS_EVENT}；取消用 {@link chapterMkvSplitCancel}。

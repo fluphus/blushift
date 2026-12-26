@@ -310,6 +310,120 @@
   color: var(--warn);
 }
 
+/* 手动切点和原计划共用时间轴。两侧给首尾附近的拖柄留出命中范围。 */
+.mkv-split .mkv-manual-toggle[aria-pressed="true"] {
+  color: var(--accent-text);
+  background: var(--laser-soft);
+}
+
+.mkv-split-editing {
+  position: relative;
+  padding-inline: 12px;
+}
+.mkv-split-editing .mkv-split-timeline-seg { transition: none; }
+.mkv-manual {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-inline: -12px;
+  min-width: 0;
+}
+.mkv-manual-rail {
+  position: absolute;
+  inset: 0 12px auto;
+  height: 30px;
+  cursor: crosshair;
+  user-select: none;
+}
+.mkv-manual-rail[data-locked] { cursor: default; }
+.mkv-manual-handle {
+  position: absolute;
+  top: -3px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  transform: translateX(-50%);
+  touch-action: none;
+  cursor: ew-resize;
+}
+.mkv-manual-handle::before {
+  content: "";
+  width: 6px;
+  height: 100%;
+  background: var(--bg-elevated);
+  border: 2px solid currentColor;
+  border-radius: 3px;
+  box-sizing: border-box;
+}
+.mkv-manual-handle:is([data-selected], :focus-visible, [aria-disabled="false"]:hover) {
+  color: var(--laser);
+  z-index: 1;
+}
+.mkv-manual-handle:is([data-selected], :focus-visible, [aria-disabled="false"]:hover)::before {
+  width: 10px;
+  background: currentColor;
+  border-color: var(--bg);
+}
+.mkv-manual-handle:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.mkv-manual-handle[data-dragging] { z-index: 2; }
+.mkv-manual-handle[aria-disabled="true"] { cursor: default; }
+.mkv-manual-scale {
+  position: relative;
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 3px;
+  margin: 6px 12px 0;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+.mkv-manual-preview {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  padding-inline: 4px;
+  background: var(--bg);
+  color: var(--accent-text);
+}
+.mkv-manual-tools, .mkv-manual-group, .mkv-split-truehd {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  min-width: 0;
+}
+.mkv-manual-group { gap: 5px; }
+.mkv-manual-reset { margin-inline-start: auto; }
+.mkv-manual-group .btn.small { padding-inline: 7px; }
+.mkv-manual-nudge .btn[aria-label] { min-width: 30px; font-size: 16px; line-height: 1; }
+.mkv-manual-group .btn.mkv-manual-remove:enabled:hover { color: var(--danger); }
+.mkv-manual-time.mono {
+  width: calc(20ch + 22px);
+  max-width: 100%;
+  font-family: "Cascadia Mono", "JetBrains Mono", Consolas, ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.mkv-manual-error {
+  color: var(--danger-text);
+  font-size: 12px;
+}
+.mkv-split-truehd > .mkv-split-note { flex: 1 1 320px; }
+
+@media (forced-colors: active) {
+  .mkv-manual-handle::before { border-color: ButtonText; }
+  .mkv-manual-handle[data-selected]::before { border-color: Highlight; }
+  .mkv-manual-handle:focus-visible { outline-color: Highlight; }
+}
+
 .mkv-split-diagnostics {
   color: var(--text-muted);
   font-size: 11px;

@@ -74,8 +74,31 @@ impl Sidecar {
         data: &[u8],
         extra: Option<&[u8]>,
     ) -> io::Result<()> {
+        self.write_block(start, duration, data, extra, None)
+    }
+
+    /// One whole decoder-only TrueHD access unit per BlockGroup. Never
+    /// share DiscardPadding with a lace containing audible samples.
+    pub(super) fn preroll(
+        &mut self,
+        start: u64,
+        data: &[u8],
+        padding: i64,
+        reference: Option<i64>,
+    ) -> io::Result<()> {
+        self.write_block(start, None, data, None, Some((padding, reference)))
+    }
+
+    fn write_block(
+        &mut self,
+        start: u64,
+        duration: Option<u64>,
+        data: &[u8],
+        extra: Option<&[u8]>,
+        preroll: Option<(i64, Option<i64>)>,
+    ) -> io::Result<()> {
         let mut block = vint(self.number);
-        let simple = duration.is_none() && extra.is_none();
+        let simple = duration.is_none() && extra.is_none() && preroll.is_none();
         block.extend_from_slice(&[0, 0, if simple { 0x80 } else { 0 }]);
         block.extend_from_slice(data);
         let mut cluster = uint(0xe7, start);
@@ -83,6 +106,14 @@ impl Sidecar {
             cluster.extend(field(0xa3, &block));
         } else {
             let mut group = field(0xa1, &block);
+            if let Some((padding, reference)) = preroll {
+                // Signed nanoseconds. The first AU is the only restart
+                // point. Reference the preceding block on all later AUs.
+                if let Some(delta) = reference {
+                    group.extend(field(0xfb, &delta.to_be_bytes()));
+                }
+                group.extend(field(0x75a2, &padding.to_be_bytes()));
+            }
             if let Some(ns) = duration {
                 group.extend(uint(0x9b, ns))
             }

@@ -67,6 +67,7 @@ pub mod codes {
     pub const FLAC_NOT_FOUND: &str = "FLAC_NOT_FOUND";
     pub const MKV_SPLIT_TIMELINE_FAILED: &str = "MKV_SPLIT_TIMELINE_FAILED";
     pub const MKV_SPLIT_AUDIO_FAILED: &str = "MKV_SPLIT_AUDIO_FAILED";
+    pub const MKV_SPLIT_TRUEHD_FAILED: &str = "MKV_SPLIT_TRUEHD_FAILED";
     pub const MKV_SPLIT_SUBTITLE_FAILED: &str = "MKV_SPLIT_SUBTITLE_FAILED";
     pub const MKV_SPLIT_VERIFY_FAILED: &str = "MKV_SPLIT_VERIFY_FAILED";
     pub const MKV_SPLIT_UNSUPPORTED_TRACK: &str = "MKV_SPLIT_UNSUPPORTED_TRACK";
@@ -148,6 +149,9 @@ pub struct ChapterScanDto {
     /// Zero-based MKVToolNix IDs. Omitted when a bounded track table was unavailable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flac_track_ids: Option<Vec<usize>>,
+    /// A_TRUEHD tracks. The codec ID alone does not confirm Atmos metadata.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub true_hd_track_ids: Vec<usize>,
     /// Candidate tracks only. Actual overlap is determined at export.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subtitle_track_ids: Option<Vec<usize>>,
@@ -160,6 +164,27 @@ pub struct ChapterScanDto {
     pub warnings: Vec<String>,
     /// Timestamp source marker: `"mpls"` or `"mkv"`.
     pub timestamp_source: &'static str,
+}
+
+/// On an MKV with no chapters the names array is explicitly empty. Keep
+/// omitting it on MPLS timelines in CLI, desktop and WebUI responses.
+#[derive(Debug, Serialize)]
+pub struct ChapterScanResponse {
+    #[serde(flatten)]
+    scan: ChapterScanDto,
+    #[serde(rename = "embeddedNames", skip_serializing_if = "Option::is_none")]
+    empty_embedded_names: Option<[String; 0]>,
+}
+
+impl From<ChapterScanDto> for ChapterScanResponse {
+    fn from(scan: ChapterScanDto) -> Self {
+        let empty_embedded_names =
+            (scan.timestamp_source == "mkv" && scan.embedded_names.is_empty()).then_some([]);
+        Self {
+            scan,
+            empty_embedded_names,
+        }
+    }
 }
 
 /// `chapter_apply` input entry (UI merges scan timestamps with OCR names).
@@ -228,6 +253,7 @@ pub fn scan_dto_from_result(result: mpls::ScanResult) -> ChapterScanDto {
             .collect(),
         embedded_names: Vec::new(),
         flac_track_ids: None,
+        true_hd_track_ids: Vec::new(),
         subtitle_track_ids: None,
         marks_total: playlist.marks.len(),
         marks_ignored: playlist.marks.len().saturating_sub(playlist.chapters.len()),

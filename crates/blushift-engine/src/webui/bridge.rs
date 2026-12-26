@@ -68,7 +68,7 @@ pub(crate) const BRIDGE_JS: &str = r##"(function () {
     archive_set_cover: ["将封面复制到档案库？","Copy the cover to the archive?","ジャケット画像をアーカイブにコピーしますか？"],
     archive_refresh_cover: ["从输出目录重新读取并保存封面？","Reload and save the cover from the output folder?","出力先のジャケット画像を読み直して保存しますか？"],
     chapter_apply: ["把章节名写入原 MKV 文件？此操作会直接修改文件。","Write chapter names directly to the original MKV file?","元の MKV ファイルにチャプター名を直接書き込みますか？"],
-    chapter_mkv_split: ["按章节无损切分并保存？如有 FLAC 音轨，将进行无损重编码。","Split and save the MKV by chapter? FLAC tracks will be re-encoded losslessly.","チャプターで MKV を分割して保存しますか？FLAC 音声は可逆圧縮で再エンコードします。"],
+    chapter_mkv_split: ["按所选切点拆分并保存 MKV？如有 FLAC 音轨，将进行无损重编码。","Split and save the MKV at the selected cuts? FLAC tracks will be re-encoded losslessly.","選んだ位置で MKV を分割して保存しますか？FLAC 音声は可逆圧縮で再エンコードします。"],
     chapter_mkv_split_cancel: ["取消 MKV 切分？","Cancel splitting the MKV?","MKV の分割を中止しますか？"],
     bgm_write_sidecar: ["将 Bangumi 资料和封面写入输出目录？","Save Bangumi metadata and artwork to the output folder?","Bangumi の情報と画像を出力先に保存しますか？"],
     tmdb_apply: ["将 TMDB 的 NFO 和海报写入输出目录？","Save TMDB NFO files and posters to the output folder?","TMDB の NFO ファイルとポスターを出力先に保存しますか？"]
@@ -313,6 +313,9 @@ pub(crate) const BRIDGE_JS: &str = r##"(function () {
       var question = cmd === "headless_resolve_review" && args.titleIds === null
         ? copy("跳过本次抓取？不会保存任何视频。", "Skip this rip without saving any videos?", "動画を保存せずに今回の取り込みをスキップしますか？")
         : copy.apply(null, labels);
+      if (cmd === "chapter_mkv_split" && args.request && args.request.trueHdPreroll !== false) {
+        question += "\n" + copy("TrueHD 预读保留原始音轨。VLC 请使用播放列表。忽略预读标记的播放器可能播出前段尾音。", "TrueHD pre-roll preserves the original track. Use the playlist in VLC. Players that ignore the markers may play the previous segment’s tail.", "TrueHD の先読みでは元の音声を保持します。VLC ではプレイリストをお使いください。先読み指定に非対応のプレイヤーでは直前の音が少し聞こえる場合があります。");
+      }
       if (!window.confirm(copy("在服务器上执行", "On the server", "サーバーでの操作") + "\n\n" + question)) {
         return Promise.reject(makeError("WEBUI_CONFIRM_DECLINED", copy("已取消", "Cancelled", "キャンセルしました")));
       }

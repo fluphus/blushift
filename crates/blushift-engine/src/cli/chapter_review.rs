@@ -496,7 +496,7 @@ fn review(engine: &str, options: &Options) -> Result<Value, Failure> {
             None,
         ),
     };
-    let scan = super::scan_chapters(&source, options.mpls.as_deref())
+    let scan = super::scan_chapters(&source, options.mpls.as_deref(), false)
         .map_err(|message| (chapter_error_code(&message), message))?;
     let starts: Vec<_> = scan.chapters.iter().map(|mark| mark.start_ns).collect();
     image_ocr::validate_count(starts.len()).map_err(ocr_failure)?;

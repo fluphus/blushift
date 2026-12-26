@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from urllib.parse import urlsplit
 import wave
 import zlib
 
@@ -124,6 +125,7 @@ def chapter_edits(movie, names, times, data):
     assert restored["split"]["suggestedCuts"] is None  # 3 marks cannot divide evenly into 2
     split = restored["split"]["plan"]
     assert split["sourceMkv"] == str(movie) and not split["overwrite"]
+    assert split["trueHdPreroll"] is True
     assert split["segments"][0]["ranges"] == [{"startNs": 0, "endNs": times[2]}]
     assert split["segments"][1]["ranges"] == [{"startNs": times[2], "endNs": None}]
     cli("split", "--plan", "-", "--dry-run", payload=split)
@@ -319,6 +321,7 @@ def check_flac_split(work, ipc):
         ("http", "plain", 0, 3),
         ("cli", "high", 1, 1),
         ("cli", "sync", 2, 3),
+        ("http", "sync", 2, 3),
     ]:
         # The 1.990 s cut is between video keyframes. The fractional chapter
         # in the sync case represents the same MKV tick as the 2 s keyframe.
@@ -336,6 +339,10 @@ def check_flac_split(work, ipc):
         if name == "high":
             for scan in (cli("chapter", "scan", "--source", source), ipc("chapter_scan", source=str(source))):
                 assert scan["flacTrackIds"] == [1] and scan["subtitleTrackIds"] == [2], scan
+        if name == "sync":
+            # Explicit JSON opt-out must survive IPC and CLI deserialization.
+            # check_parts reassembles the extracted packets byte for byte.
+            plan["trueHdPreroll"] = False
         if client == "cli" and name == "movie":
             dry = cli("split", "--plan", "-", "--dry-run", payload=plan)
             assert dry["strategy"] == "inspectTimeline" and dry["argv"] is dry["commandline"] is None
@@ -357,6 +364,8 @@ def check_flac_split(work, ipc):
         counts = result["flacTrackCount"], result["subtitleTrackCount"]
         assert all(type(n) is int for n in counts) and counts == (flac_count, sub_count), result
         outputs = result["outputs"]
+        assert "vlcPlaylistPath" not in result
+        assert all("trueHdLeadNs" not in item and "vlcStartNs" not in item for item in outputs)
         paths = [target / "A.mkv", target / "B.mkv"]
         assert [Path(item["path"]) for item in outputs] == paths and set(target.iterdir()) == set(paths)
         assert [(item["startNs"], item["endNs"]) for item in outputs] == [(0, cut), (cut, None)]
@@ -375,6 +384,72 @@ def check_flac_split(work, ipc):
         assert cli("history")["records"] == before and all(path.is_file() for path in paths)
         assert (hashlib.sha256(source.read_bytes()).digest(), source.stat().st_mtime_ns) == original
         print(f"PASS  {client} {name} split, {flac_count} FLAC and {sub_count} subtitle tracks, media and receipt")
+
+    for client, name, lead in [("cli", "sync", 5), ("http", "dual", 8)]:
+        source = work / f"{name}.mkv"
+        original = hashlib.sha256(source.read_bytes()).digest(), source.stat().st_mtime_ns
+        target = work / f"{client}-preroll"
+        scan = ipc("chapter_scan", source=str(source), forSplit=True)
+        assert scan["chapters"] == scan["embeddedNames"] == []
+        assert scan["trueHdTrackIds"] == ([3] if name == "sync" else [3, 4])
+        assert scan["totalDurationNs"] == 4_000_000_000
+        direct = cli("chapter", "scan", "--source", source, "--for-split")
+        assert all(direct[key] == value for key, value in scan.items()), direct
+        assert cli("chapter", "scan", "--source", source, success=False)["error"]["code"] == "CHAPTERS_EMPTY"
+        assert ipc("chapter_scan", source=str(source), ok=False)["code"].lower() == "chapters_empty"
+        cut = 2_000_333_333
+        if client == "cli":
+            args = ["split", "--mkv", source, "--output-dir", target, "--cut", timecode(cut)]
+            preview = cli(*args, "--dry-run")
+            assert preview["trueHdPreroll"] and preview["trueHdTrackIds"] == [3]
+            assert not target.exists() and cli("history")["records"] == before
+            result = cli(*args)
+            assert [item["fileName"] for item in result["outputs"]] == ["part-001.mkv", "part-002.mkv"]
+        else:
+            plan = {"sourceMkv": str(source), "outputDir": str(target),
+                    "segments": [{"fileName": "A.mkv", "ranges": [{"startNs": 0, "endNs": cut}]},
+                                 {"fileName": "B.mkv", "ranges": [{"startNs": cut, "endNs": None}]}]}
+            result = ipc("chapter_mkv_split", request=plan)
+        assert [item["startNs"] for item in result["outputs"]] == [0, cut]
+        assert [item["trueHdLeadNs"] for item in result["outputs"]] == [0, lead * 1_000_000]
+        paths = [Path(item["path"]) for item in result["outputs"]]
+        playlist = Path(result["vlcPlaylistPath"])
+        assert set(target.iterdir()) == {*paths, playlist}
+        assert "vlcStartNs" not in result["outputs"][0]
+        assert result["outputs"][1]["vlcStartNs"] == lead * 1_000_000 - 500_000
+        start = f"#EXTVLCOPT:start-time=0.{lead - 1:03}500"
+        assert playlist.read_text(encoding="utf8").splitlines() == [
+            "#EXTM3U", f"#EXTINF:-1,{paths[0].name}", f"./{paths[0].name}",
+            f"#EXTINF:-1,{paths[1].name}", start, f"./{paths[1].name}",
+        ]
+        # The playlist must never become an episode or a history output.
+        files = cli("history", "check", "--job", result["jobId"])["result"]["record"]["files"]
+        assert [Path(item["path"]) for item in files] == paths
+        if client == "http":
+            # Handoff must still work after the sidecar goes away. No
+            # unauthenticated location or private path is copied into it.
+            playlist.unlink()
+            for idx, path in enumerate(paths):
+                ticket = ipc("webui_media_handoff", path=str(path))
+                url = urlsplit(ticket["playlistUrl"])
+                assert url.hostname == "127.0.0.1" and url.path == "/api/v1/media/playlist.m3u"
+                status, body = request(url.port, f"{url.path}?{url.query}")
+                assert status == 200 and str(target).encode() not in body
+                lines = body.decode("utf-8-sig").splitlines()
+                assert [line for line in lines if "start-time=" in line] == ([start] if idx else [])
+        split_media.check_preroll(source, paths, pcm, lead)
+        assert (hashlib.sha256(source.read_bytes()).digest(), source.stat().st_mtime_ns) == original
+        ipc("capture_history_forget", jobId=result["jobId"])
+        assert cli("history")["records"] == before
+        if client == "cli":
+            direct = cli("split", "--mkv", source, "--output-dir", work / "direct-off",
+                         "--cut", timecode(cut), "--no-truehd-preroll")
+            assert "vlcPlaylistPath" not in direct
+            assert all("trueHdLeadNs" not in item and "vlcStartNs" not in item for item in direct["outputs"])
+            split_media.check_parts(source, [Path(item["path"]) for item in direct["outputs"]], pcm, 2000)
+            ipc("capture_history_forget", jobId=direct["jobId"])
+            assert cli("history")["records"] == before
+        print(f"PASS  {client} unchaptered MKV, manual cuts, default {name} TrueHD pre-roll, FLAC, SRT and PGS")
 
     source = work / "movie.mkv"
     target = work / "joined"
@@ -400,7 +475,95 @@ def check_flac_split(work, ipc):
     ipc("capture_history_forget", jobId=result["jobId"])
     assert cli("history")["records"] == before
     print("PASS  Overlapping SSA across four episodes and SRT exactly at each boundary")
+    check_protected_publication(work, before, ipc)
     check_failed_publication(work, before)
+
+
+def check_protected_publication(work, before, ipc):
+    """Validate the final remux, including a failure after the first file is ready."""
+    source = work / "concert.mkv"
+    # A chapter timestamp 1/3 ms past its video tick used to leave a tiny
+    # duplicate of the previous chapter in the second file.
+    marks = work / "fractional.txt"
+    marks.write_text((work / "markers.txt").read_text().replace("02.000", "02.000333333"))
+    split_media.run("mkvmerge", "-q", "--chapters", marks, "-o", source,
+                    work / "video.ivf", "--sync", "0:1995", work / "silence.thd", work / "text.srt")
+    original = source.read_bytes()
+    signature = bytes.fromhex("f8726fba")
+    assert original.count(signature) == 2
+    check_timeline(cli("chapter", "scan", "--source", source), ["First", "Second"], [0, 2_000_333_333])
+    base = ["split", "--mkv", source, "--cut", "2.000333333", "--truehd-preroll", "--output-dir"]
+    result = cli(*base, work / "concert")
+    second = Path(result["outputs"][1]["path"])
+    lead = result["outputs"][1]["trueHdLeadNs"]
+    assert lead == 5_000_000
+    check_timeline(cli("chapter", "scan", "--source", result["outputs"][0]["path"]), ["First"], [0])
+    check_timeline(cli("chapter", "scan", "--source", second), ["Second"], [lead])
+    chapter_text = split_media.run("mkvextract", "-q", second, "chapters", "--simple", "-")
+    assert b"Second" in chapter_text and b"First" not in chapter_text
+    ipc("capture_history_forget", jobId=result["jobId"])
+    wrapper = work / "test-preroll-mkvmerge"
+    for mode in ("prefix", "body", "subtitle", "padding", "sign", "timestamp"):
+        target = work / f"changed-{mode}"
+        wrapper.write_text(f"""#!/usr/bin/env python3
+from pathlib import Path
+import subprocess, sys
+args = sys.argv[1:]
+status = subprocess.call([{tool("mkvmerge")!r}, *args])
+if status in (0, 1) and "--append-to" in args:
+    output = Path(args[args.index("-o") + 1])
+    data = bytearray(output.read_bytes())
+    signature = {signature!r}
+    assert data.count(signature) == 2
+    mask = 1
+    if {mode!r} == "subtitle":
+        offset = data.index({"跨集字幕".encode()!r})
+    elif {mode!r} in ("padding", "sign", "timestamp"):
+        # 833334 ns is one whole AU, rounded up so that even players
+        # truncating to an integer sample count suppress all 40 samples.
+        marker = bytes.fromhex("75a283") + (833334).to_bytes(3, "big")
+        if {mode!r} == "timestamp":
+            # Move just the final masked AU ahead one tick. Its bytes and
+            # padding are still correct but VLC could expose that packet.
+            block = data.rindex(b"\\x82\\x00\\x04\\x00", 0, data.rindex(marker))
+            offset = block + 2
+        else:
+            offset = data.index(marker) + (3 if {mode!r} == "sign" else 5)
+            if {mode!r} == "sign":
+                mask = 0x80
+    else:
+        offset = (data.index(signature) if {mode!r} == "prefix" else data.rindex(signature)) + 12
+    data[offset] ^= mask
+    output.write_bytes(data)
+sys.exit(status)
+""", encoding="utf8")
+        wrapper.chmod(0o700)
+        error = cli(*base, target, "--mkvmerge", wrapper, success=False)
+        assert error["error"]["code"] == "MKV_SPLIT_VERIFY_FAILED", error
+        assert not list(target.iterdir()) and cli("history")["records"] == before
+        assert source.read_bytes() == original
+
+    # A malformed rate code must fail the entire batch. For the missing-sync
+    # test request the second interval alone, because some mkvmerge builds
+    # omit an audio track with no recognizable sync when reopening part one.
+    bad_rate = work / "bad-rate.mkv"
+    broken = bytearray(original)
+    broken[broken.index(signature) + len(signature)] = 0xf0
+    bad_rate.write_bytes(broken)
+    target = work / "invalid-rate"
+    error = cli("split", "--mkv", bad_rate, "--output-dir", target, "--cut", "2", success=False)
+    assert error["error"]["code"] == "MKV_SPLIT_TRUEHD_FAILED", error
+    assert "--no-truehd-preroll" in error["error"]["hint"], error
+    assert not list(target.iterdir()) and cli("history")["records"] == before
+    no_sync = work / "missing-sync.mkv"
+    no_sync.write_bytes(original.replace(signature, bytes(4), 1))
+    target = work / "no-sync"
+    plan = {"sourceMkv": str(no_sync), "outputDir": str(target), "trueHdPreroll": True,
+            "segments": [{"fileName": "B.mkv", "ranges": [{"startNs": 2_000_000_000}]}]}
+    error = cli("split", "--plan", "-", payload=plan, success=False)
+    assert error["error"]["code"] == "MKV_SPLIT_TRUEHD_FAILED", error
+    assert not list(target.iterdir()) and cli("history")["records"] == before
+    print("PASS  Preserved chapter clock, rejected damaged TrueHD data, discard markers, subtitles and missing sync")
 
 
 def check_failed_publication(work, before):

@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use blushift_core::media_access::{
-    discover_sibling_subtitles, map_to_smb_path, render_m3u_playlist, validate_media_target,
+    discover_sibling_subtitles, map_to_smb_path, render_m3u_with_start, validate_media_target,
     validate_smb_base_url,
 };
 
@@ -446,7 +446,10 @@ pub(crate) fn playlist_for_ticket(
             stream_url(base_url, &subtitle_ticket),
         ));
     }
-    let playlist = render_playlist(&title, &stream, &subtitle_urls);
+    // Inspect only the already approved file. No local paths, sidecar
+    // contents or client-supplied playback options enter a ticket playlist.
+    let start = blushift_core::chapter::split::vlc_start_for_mkv(&canonical_target);
+    let playlist = render_playlist(&title, &stream, &subtitle_urls, start);
     Ok((title, playlist))
 }
 
@@ -468,12 +471,13 @@ pub(crate) fn render_playlist(
     title: &str,
     stream_url: &str,
     subtitle_urls: &[(String, String)],
+    vlc_start_ns: Option<u64>,
 ) -> String {
     let pairs: Vec<(&str, &str)> = subtitle_urls
         .iter()
         .map(|(label, url)| (label.as_str(), url.as_str()))
         .collect();
-    render_m3u_playlist(title, stream_url, &pairs)
+    render_m3u_with_start(title, stream_url, &pairs, vlc_start_ns)
 }
 
 /// 解析 `Range: bytes=start-end`（单区间；返回闭区间 `(start, end)`）。

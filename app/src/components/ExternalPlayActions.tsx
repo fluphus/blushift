@@ -11,7 +11,7 @@
  */
 
 import { tr } from "../i18n/text.ts";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { copyText } from "../lib/clipboard";
 import { useHostCapabilities } from "../lib/hostCapabilities";
 import { toErrorMessage, webuiMediaHandoff } from "../lib/ipc";
@@ -26,6 +26,10 @@ const PLAYABLE_MEDIA_EXTENSIONS: ReadonlySet<string> = new Set([
   "flac",
   "mka",
 ]);
+
+// Leave time to open the 15-minute ticket in another app. Never renew in
+// the background, and don't use a stale response after a path change.
+const TICKET_REUSE_MS = 14 * 60 * 1000;
 
 /** 路径是否像可交接的媒体文件（仅用于显示入口，最终由后端白名单校验）。 */
 export function isExternalPlayablePath(path: string): boolean {
@@ -58,23 +62,34 @@ export function ExternalPlayActions({ path, compact = false }: ExternalPlayActio
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showAudio, setShowAudio] = useState(false);
+  const ticketTime = useRef(0);
+  const generation = useRef(0);
 
   useEffect(() => {
+    ticketTime.current = 0;
     setHandoff(null);
     setBusy(false);
     setError(null);
     setShowAudio(false);
+    return () => { generation.current++; };
   }, [path]);
 
   const ensureHandoff = useCallback(async (): Promise<MediaHandoffDto | null> => {
-    if (handoff !== null) return handoff;
+    const now = Date.now();
+    if (handoff !== null && now >= ticketTime.current && now - ticketTime.current < TICKET_REUSE_MS) {
+      return handoff;
+    }
+    const current = generation.current;
     setBusy(true);
     setError(null);
     try {
       const dto = await webuiMediaHandoff(path);
+      if (current !== generation.current) return null;
+      ticketTime.current = now;
       setHandoff(dto);
       return dto;
     } catch (handoffError) {
+      if (current !== generation.current) return null;
       const raw = toErrorMessage(handoffError);
       setError(raw);
       toast.push({
@@ -86,7 +101,7 @@ export function ExternalPlayActions({ path, compact = false }: ExternalPlayActio
       });
       return null;
     } finally {
-      setBusy(false);
+      if (current === generation.current) setBusy(false);
     }
   }, [handoff, path, toast]);
 
@@ -150,7 +165,11 @@ export function ExternalPlayActions({ path, compact = false }: ExternalPlayActio
           <button
             type="button"
             className="btn small ghost external-play-btn"
-            onClick={() => void copyValue(streamUrl, tr("无损直链"))}
+            disabled={busy}
+            onClick={async () => {
+              const dto = await ensureHandoff();
+              if (dto) await copyValue(resolveHandoffUrl(dto.streamUrl, isWebUi), tr("无损直链"));
+            }}
             title={tr("复制无损直链，供本地 mpv / VLC / PotPlayer 播放")}
           >
             {tr("复制直链")}
@@ -170,7 +189,11 @@ export function ExternalPlayActions({ path, compact = false }: ExternalPlayActio
               type="button"
               className={`btn small ghost external-play-btn${showAudio ? " primary" : ""}`}
               aria-pressed={showAudio}
-              onClick={() => setShowAudio((current) => !current)}
+              disabled={busy && !showAudio}
+              onClick={async () => {
+                if (showAudio) setShowAudio(false);
+                else if (await ensureHandoff()) setShowAudio(true);
+              }}
               title={tr("浏览器原生无损试听（不转码）")}
             >
               {showAudio ? tr("收起试听") : tr("试听")}

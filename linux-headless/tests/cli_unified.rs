@@ -438,6 +438,7 @@ fn schema_tools_paths_and_capabilities_use_shared_contracts() {
     assert_eq!(capabilities["features"]["mkvSplit"], true);
     assert_eq!(capabilities["features"]["mkvSplitFlac"], true);
     assert_eq!(capabilities["features"]["mkvSplitSubtitles"], true);
+    assert_eq!(capabilities["features"]["mkvSplitTrueHdPreroll"], true);
 }
 
 #[test]

@@ -205,7 +205,7 @@ fn extend_schema(program: &str, schema: &mut Value) {
     }
     if let Some(examples) = scan["examples"].as_array_mut() {
         examples.push(json!(format!(
-            "{program} chapter scan --source /media/show.mkv --json"
+            "{program} chapter scan --source /media/show.mkv --for-split --json"
         )));
     }
     commands.extend(engine_commands(program));

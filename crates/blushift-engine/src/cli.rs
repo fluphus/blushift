@@ -333,6 +333,7 @@ fn run_history(program: &str, args: &[String]) -> CliOutcome {
 fn scan_chapters(
     source: &str,
     mpls: Option<&str>,
+    for_split: bool,
 ) -> Result<crate::chapter_menu::ChapterScanDto, String> {
     let source = source.trim();
     let local = source
@@ -356,12 +357,12 @@ fn scan_chapters(
             .map_err(|e| format!("[CHAPTER_IO_FAILED] {e}"))?
             .join(path)
     };
-    crate::chapter_menu::chapter_scan(
+    crate::chapter_menu::scan_dto(
         absolute
-            .into_os_string()
-            .into_string()
-            .map_err(|_| "[MKV_INPUT_INVALID] 请使用 UTF-8 路径")?,
+            .to_str()
+            .ok_or("[MKV_INPUT_INVALID] 请使用 UTF-8 路径")?,
         None,
+        for_split,
     )
 }
 

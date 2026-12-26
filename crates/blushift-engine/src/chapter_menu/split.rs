@@ -265,6 +265,7 @@ mod tests {
             output_dir: output.to_string_lossy().into_owned(),
             segments,
             total_duration_ns: None,
+            true_hd_preroll: false,
             overwrite: false,
         }
     }
@@ -690,6 +691,7 @@ mod tests {
             output_dir: output_dir.to_string_lossy().into_owned(),
             segments: vec![segment("Movie.mkv", vec![range(0, Some(10))])],
             total_duration_ns: None,
+            true_hd_preroll: false,
             overwrite: false,
         };
         let error = validate_and_build_plan(&request).unwrap_err();
@@ -973,6 +975,7 @@ mod tests {
                 segment("E02.mkv", vec![range(2, None)]),
             ],
             total_duration_ns: Some(ns(3)),
+            true_hd_preroll: false,
             overwrite: false,
         };
         let mut events: Vec<MkvSplitProgressDto> = Vec::new();
@@ -1022,6 +1025,7 @@ mod tests {
             output_dir: output_dir.to_string_lossy().into_owned(),
             segments: vec![segment("E03.mkv", vec![range(0, Some(1))])],
             total_duration_ns: Some(ns(3)),
+            true_hd_preroll: false,
             overwrite: false,
         };
         let single = run_mkv_split(&single_request, &env, &CancelToken::new(), &mut |_event| {})

@@ -160,7 +160,7 @@ pub(crate) fn cache_dir_for_env(env: &ProbeEnv) -> Option<PathBuf> {
 // ─── DTO ─────────────────────────────────────────────────────────────────────
 
 pub use blushift_core::chapter::{
-    ChapterMarkDto, ChapterScanDto, PlayItemDto, PlaylistCandidateDto,
+    ChapterMarkDto, ChapterScanDto, ChapterScanResponse, PlayItemDto, PlaylistCandidateDto,
 };
 
 /// `chapter_capture_menu` 返回（当前 mpv 画面截图）。
@@ -333,7 +333,12 @@ pub struct ChapterToolStatusDto {
 
 // ─── 命令实现（可在单测直接调用的纯函数）────────────────────────────────────
 
-fn scan_dto(source: &str, mpls_id: Option<&str>) -> Result<ChapterScanDto, String> {
+pub(crate) fn scan_dto(
+    source: &str,
+    mpls_id: Option<serde_json::Value>,
+    for_split: bool,
+) -> Result<ChapterScanDto, String> {
+    let mpls_id = normalize_mpls_param(mpls_id)?;
     if std::path::Path::new(source.trim())
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("mkv"))
@@ -344,9 +349,9 @@ fn scan_dto(source: &str, mpls_id: Option<&str>) -> Result<ChapterScanDto, Strin
                 "读取 MKV 内嵌章节时不能指定播放列表 ID，请清空 mplsId",
             ));
         }
-        return mkv_chapters::scan(source);
+        return mkv_chapters::scan(source, for_split);
     }
-    let result = mpls::scan_playlist(source, mpls_id)?;
+    let result = mpls::scan_playlist(source, mpls_id.as_deref())?;
     let playlist = result.playlist;
     let ignored = playlist
         .marks
@@ -393,6 +398,7 @@ fn scan_dto(source: &str, mpls_id: Option<&str>) -> Result<ChapterScanDto, Strin
             .collect(),
         embedded_names: Vec::new(),
         flac_track_ids: None,
+        true_hd_track_ids: Vec::new(),
         subtitle_track_ids: None,
         marks_total: playlist.marks.len(),
         marks_ignored: ignored,
@@ -868,8 +874,16 @@ pub fn chapter_scan(
     source: String,
     mpls_id: Option<serde_json::Value>,
 ) -> Result<ChapterScanDto, String> {
-    let mpls_text = normalize_mpls_param(mpls_id)?;
-    scan_dto(&source, mpls_text.as_deref())
+    scan_dto(&source, mpls_id, false)
+}
+
+/// 桌面与 WebUI 共用。仅显式指定 forSplit=true 时允许本机 MKV 缺少 Chapters。
+pub fn chapter_scan_for_ipc(
+    source: String,
+    mpls_id: Option<serde_json::Value>,
+    for_split: Option<bool>,
+) -> Result<ChapterScanResponse, String> {
+    scan_dto(&source, mpls_id, for_split.unwrap_or(false)).map(ChapterScanResponse::from)
 }
 
 /// 对菜单截图执行 OCR（`engine` = auto/windows/paddle），并按启发式选出 `count` 个章节名候选。
@@ -1294,7 +1308,7 @@ mod tests {
 
     #[test]
     fn scan_dto_validates_source_before_touching_disk() {
-        let error = scan_dto("relative/path", None).unwrap_err();
+        let error = scan_dto("relative/path", None, false).unwrap_err();
         assert!(error.starts_with("[MPLS_SOURCE_INVALID]"), "got: {error}");
     }
 
@@ -1892,15 +1906,19 @@ mod tests {
         };
         root.write("disc/BDMV/PLAYLIST/00800.mpls", &bytes);
         let source = root.path().join("disc");
-        let dto = scan_dto(source.to_str().unwrap(), Some("800")).expect("scan dto");
+        let dto = scan_dto(source.to_str().unwrap(), Some("800".into()), false).expect("scan dto");
         assert_eq!(dto.timestamp_source, "mpls");
         assert!(dto.embedded_names.is_empty());
-        assert!(
-            serde_json::to_value(&dto)
-                .unwrap()
-                .get("embeddedNames")
-                .is_none()
-        );
+        let expected = serde_json::to_value(&dto).unwrap();
+        assert!(expected.get("embeddedNames").is_none());
+        assert!(expected.get("trueHdTrackIds").is_none());
+        let scan = chapter_scan_for_ipc(
+            source.to_str().unwrap().into(),
+            Some(800.into()),
+            Some(true),
+        )
+        .unwrap();
+        assert_eq!(serde_json::to_value(scan).unwrap(), expected);
         assert_eq!(dto.playlist_id.as_deref(), Some("00800"));
         assert_eq!(dto.playitem_count, 1);
         assert!(!dto.multi_segment);

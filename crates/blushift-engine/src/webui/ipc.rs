@@ -225,8 +225,9 @@ pub(super) fn dispatch_for_run(
             let source = required_string(args, "source")?;
             require_chapter_scan_source("章节扫描来源", &source)?;
             let mpls_id = args.get("mplsId").cloned();
+            let for_split = optional_typed::<bool>(args, "forSplit")?;
             to_value(
-                crate::chapter_menu::chapter_scan(source, mpls_id)
+                crate::chapter_menu::chapter_scan_for_ipc(source, mpls_id, for_split)
                     .map_err(DispatchError::Rejected)?,
             )
         }
@@ -1372,6 +1373,24 @@ mod tests {
         {
             assert_eq!(require_absolute_path("章节扫描来源", "/"), Ok(()));
             assert!(require_non_root_output_path("输出目录", "/").is_err());
+        }
+    }
+
+    #[test]
+    fn chapter_scan_for_split_requires_a_boolean_and_a_local_absolute_source() {
+        for flag in [json!("true"), json!(1), json!([]), json!({})] {
+            let args = json!({ "source": test_abs_path("movie.mkv"), "forSplit": flag });
+            assert!(matches!(
+                dispatch(None, "chapter_scan", &args),
+                Err(DispatchError::InvalidArguments(message)) if message.contains("forSplit")
+            ));
+        }
+        for source in ["relative.mkv".to_string(), test_abs_path("../movie.mkv")] {
+            let args = json!({ "source": source, "forSplit": true });
+            assert!(matches!(
+                dispatch(None, "chapter_scan", &args),
+                Err(DispatchError::InvalidPath(_))
+            ));
         }
     }
 

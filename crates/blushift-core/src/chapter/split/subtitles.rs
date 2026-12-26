@@ -226,6 +226,7 @@ pub(super) fn verify(
     sidecar: &Path,
     track: &Track,
     actual: &Stats,
+    shift: u64,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
     if actual.packets.is_empty() {
@@ -252,7 +253,7 @@ pub(super) fn verify(
             (None, None) => true,
             _ => false,
         };
-        if a.start.abs_diff(b.start) > 1_000_000 || !duration_matches {
+        if a.start.saturating_add(shift).abs_diff(b.start) > 1_000_000 || !duration_matches {
             return Err(mismatch("时间"));
         }
         if before.payload(a, &source.tracks[0].compression)?

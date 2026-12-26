@@ -154,6 +154,15 @@ test("WebUI 在提交前按界面语言说明 FLAC 无损重编码，取消不�
     await assert.rejects(app.invoke("chapter_mkv_split", { request: {} }), { code: "WEBUI_CONFIRM_DECLINED" });
     assert.match(app.questions.at(-1), /FLAC/);
     assert.match(app.questions.at(-1), label);
+    assert.match(app.questions.at(-1), /TrueHD/);
+    await assert.rejects(app.invoke("chapter_mkv_split", { request: { trueHdPreroll: false } }),
+      { code: "WEBUI_CONFIRM_DECLINED" });
+    assert.doesNotMatch(app.questions.at(-1), /TrueHD/);
+    await assert.rejects(app.invoke("chapter_mkv_split", { request: { trueHdPreroll: true } }),
+      { code: "WEBUI_CONFIRM_DECLINED" });
+    assert.match(app.questions.at(-1), /TrueHD/);
+    assert.match(app.questions.at(-1), /VLC/);
+    assert.match(app.questions.at(-1), label);
   }
   assert.equal(app.calls.length, 0);
 });
@@ -162,7 +171,7 @@ test("WebUI 把服务器拆分错误还原为桌面端使用的错误码", async
   const app = bridge("ja", { signedIn: true });
   app.window.confirm = () => true;
   const codes = ["mkv_split_unsupported_track", "mkvextract_not_found", "flac_not_found",
-    "mkv_split_audio_failed", "mkv_split_subtitle_failed", "mkv_split_timeline_failed", "mkv_split_verify_failed"];
+    "mkv_split_audio_failed", "mkv_split_truehd_failed", "mkv_split_subtitle_failed", "mkv_split_timeline_failed", "mkv_split_verify_failed"];
   for (const code of codes) {
     app.respond(500, { ok: false, error: { code, message: "Track 2" } });
     await assert.rejects(app.invoke("chapter_mkv_split", { request: {} }), {

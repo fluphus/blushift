@@ -1,39 +1,39 @@
 {
   "version": 1,
   "repository": "https://github.com/TheDiscDb/data",
-  "commit": "8d1936589ee01cf62cc008c00b8242cffe45cf8b",
+  "commit": "10dc4000c6bbe14d8c493ec186b5cfecdff9153c",
   "license": "MIT",
-  "selected_source_sha256": "26296f188079f66ddc2f9aa302e86e59d863726873e7a6dd2b2d02730b3a7609",
+  "selected_source_sha256": "4693db6e1b5ddda05596e0dc9a30d9912793dd3bcfed73f111bbd1a467680113",
   "counts": {
-    "Blu-ray_discs": 4720,
-    "DVD_discs": 1782,
-    "UHD_discs": 1237,
-    "box_set_references": 707,
-    "box_sets": 98,
-    "discs": 7739,
-    "empty_discs": 7,
-    "episode_titles": 19771,
+    "Blu-ray_discs": 4788,
+    "DVD_discs": 1836,
+    "UHD_discs": 1247,
+    "box_set_references": 714,
+    "box_sets": 100,
+    "discs": 7871,
+    "empty_discs": 5,
+    "episode_titles": 20017,
     "excluded_sources": 182,
-    "indexed_sizes": 238222,
-    "movie_discs": 3855,
-    "named_chapters": 38741,
-    "named_titles": 62424,
-    "series_discs": 3884,
-    "titles": 345067,
-    "titles_with_chapters": 3032
+    "indexed_sizes": 242363,
+    "movie_discs": 3939,
+    "named_chapters": 39407,
+    "named_titles": 63821,
+    "series_discs": 3932,
+    "titles": 352939,
+    "titles_with_chapters": 3077
   },
   "files": {
     "catalog.zip": {
-      "bytes": 5471121,
-      "sha256": "ca289a9d1b31874e86ec39acfd16d188ed1ea6cecf8d020897dee24b7389877c"
+      "bytes": 5577109,
+      "sha256": "ea2589f0e68a46c65dae1bc9f09c966942c05d550b890095d9f926268326fdb6"
     },
     "catalog.json": {
-      "bytes": 31541925,
-      "sha256": "559e765b82cf3edf6be91aea1688a459d03bc73e69e20e1e3db92d7bb289be34"
+      "bytes": 32221967,
+      "sha256": "f16262cf1db0df7d7d840984bcb1e3119b3d02c6458e21cc68a5de6b654ac501"
     },
     "index.bin": {
-      "bytes": 1998656,
-      "sha256": "36d28f58243d136b0ec6b52c6f58206d861a793aaa6b7eddc5bb2578c90f36e6"
+      "bytes": 2033368,
+      "sha256": "58fefa9e297e2ee14db73da93f2bf7a8a55fabd3b2ed76b44bc0865732c040f5"
     },
     "LICENSE": {
       "bytes": 1067,

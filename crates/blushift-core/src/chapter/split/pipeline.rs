@@ -161,8 +161,9 @@ impl Pipeline {
         self.restart.as_ref().map(|s| s.leads[segment])
     }
 
-    pub fn aligned_start(&self, segment: usize) -> Option<u64> {
-        self.parts.get(segment).map(|part| part.ranges[0].0)
+    pub fn aligned_range(&self, segment: usize) -> Option<(u64, u64)> {
+        let part = self.parts.get(segment)?;
+        (part.ranges.len() == 1).then(|| part.ranges[0])
     }
 
     pub fn warnings(&mut self) -> Vec<String> {

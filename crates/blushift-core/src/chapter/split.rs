@@ -1533,7 +1533,7 @@ fn execute_split(
 
     matroska::chapter_edges::clean(&plan, &staged, cancel, |n| {
         (
-            pipeline.aligned_start(n),
+            pipeline.aligned_range(n),
             pipeline.true_hd_lead(n).unwrap_or(0),
         )
     })?;
@@ -1584,7 +1584,9 @@ fn execute_split(
             duration_ns,
             measured_duration_ns,
             true_hd_lead_ns: pipeline.true_hd_lead(segment.index),
-            vlc_start_ns: pipeline.true_hd_lead(segment.index).and_then(vlc::seek_target),
+            vlc_start_ns: pipeline
+                .true_hd_lead(segment.index)
+                .and_then(vlc::seek_target),
         });
     }
 

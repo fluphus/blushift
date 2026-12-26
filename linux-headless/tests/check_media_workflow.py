@@ -502,6 +502,16 @@ def check_protected_publication(work, before, ipc):
     chapter_text = split_media.run("mkvextract", "-q", second, "chapters", "--simple", "-")
     assert b"Second" in chapter_text and b"First" not in chapter_text
     ipc("capture_history_forget", jobId=result["jobId"])
+    # An excerpt has no adjacent output whose chapter UID can be compared.
+    # Use the indexed video boundary and retain the real chapter at the lead.
+    excerpt = {"sourceMkv": str(source), "outputDir": str(work / "single-chapter"),
+               "segments": [{"fileName": "Song.mkv", "ranges": [{"startNs": 2_000_333_333}]}]}
+    result = ipc("chapter_mkv_split", request=excerpt)
+    item, = result["outputs"]
+    assert item["trueHdLeadNs"] == lead
+    check_timeline(cli("chapter", "scan", "--source", item["path"]), ["Second"], [lead])
+    ipc("capture_history_forget", jobId=result["jobId"])
+    assert cli("history")["records"] == before and source.read_bytes() == original
     wrapper = work / "test-preroll-mkvmerge"
     for mode in ("prefix", "body", "subtitle", "padding", "sign", "timestamp"):
         target = work / f"changed-{mode}"

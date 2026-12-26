@@ -256,7 +256,13 @@ pub fn render_m3u_with_start(
 ) -> String {
     let mut playlist = String::with_capacity(128 + subtitle_urls.len() * 96);
     playlist.push_str("#EXTM3U\n");
-    append_m3u_entry(&mut playlist, title, stream_url, subtitle_urls, vlc_start_ns);
+    append_m3u_entry(
+        &mut playlist,
+        title,
+        stream_url,
+        subtitle_urls,
+        vlc_start_ns,
+    );
     playlist
 }
 

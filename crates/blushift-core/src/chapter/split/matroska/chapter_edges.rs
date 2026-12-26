@@ -1,6 +1,6 @@
 //! mkvmerge splits on media ticks. A more precise ChapterTimeStart can
-//! leave the *same* chapter in both files for a fraction of a tick. Only
-//! correct confirmed duplicates at requested, original chapter boundaries.
+//! leave a fraction of the previous or next chapter at a file edge. Check
+//! adjacent copies by UID, or isolated excerpts against the indexed video.
 //! Use same-size EBML Void elements so SeekHead, Cues and media never move.
 
 use super::{header, unsigned, Fields, Reader};
@@ -156,6 +156,57 @@ impl Table {
         Some(fixed)
     }
 
+    // Without a neighboring file there is no shared UID to compare. Require
+    // the actual indexed keyframe and the exact fractional interval from the
+    // original chapter table. A short chapter alone is never sufficient.
+    fn isolated_edge(
+        &self,
+        path: &Path,
+        cut: u64,
+        (start, end): (u64, u64),
+        lead: u64,
+        head: bool,
+    ) -> Result<(), String> {
+        if !self.official_cut(cut) {
+            return Ok(());
+        }
+        let frame = if head { start } else { end };
+        let error = frame.abs_diff(cut);
+        if frame % self.scale != 0
+            || error > (self.scale - 1) / 2
+            || (head && frame > cut)
+            || (!head && frame < cut)
+        {
+            return Ok(());
+        }
+        let Some(output) = Table::read(path) else {
+            return Ok(());
+        };
+        if output.marks.len() < 2 {
+            return Ok(());
+        }
+        let first = &output.marks[0];
+        let last = output.marks.last().unwrap();
+        let confirmed = if head {
+            let next = &output.marks[1];
+            first.start == lead
+                && next.start.checked_sub(lead) == Some(error)
+                && first.end.is_none_or(|stop| stop == next.start)
+        } else {
+            // End timestamps can include a final audio packet. Only trust
+            // the video boundary and the chapter's own local timestamp.
+            last.start.checked_sub(lead) == cut.checked_sub(start)
+                && last.start >= lead
+                && last
+                    .end
+                    .is_none_or(|stop| stop.checked_sub(last.start) == Some(error))
+        };
+        if confirmed {
+            output.repair(path, head)?;
+        }
+        Ok(())
+    }
+
     fn repair(&self, path: &Path, first: bool) -> Result<(), String> {
         let Some(fixed) = self.remove_edge(first) else {
             return Ok(());
@@ -206,16 +257,34 @@ pub(in crate::chapter::split) fn clean(
     plan: &MkvSplitPlan,
     staged: &[(&PlannedSplitSegment, PathBuf, u64)],
     cancel: &AtomicBool,
-    // Actual source keyframe, if indexed, and the output's common shift.
-    clock: impl Fn(usize) -> (Option<u64>, u64),
+    // Actual half-open video range, if indexed, and the output's common shift.
+    clock: impl Fn(usize) -> (Option<(u64, u64)>, u64),
 ) -> Result<(), String> {
-    if staged.len() < 2 {
-        return Ok(());
-    }
     let Some(source) = Table::read(&plan.source_mkv) else {
         return Ok(());
     };
     let _guard = File::open(&plan.source_mkv).map_err(super::invalid)?;
+    for (i, (segment, path, _)) in staged.iter().enumerate() {
+        cancelled(cancel)?;
+        let (Some(range), lead) = clock(segment.index) else {
+            continue;
+        };
+        if segment.ranges.len() != 1 {
+            continue;
+        }
+        let start = segment.start_ns();
+        if start > 0 && (i == 0 || staged[i - 1].0.end_ns() != Some(start)) {
+            source.isolated_edge(path, start, range, lead, true)?;
+        }
+        if let Some(end) = segment.end_ns() {
+            if staged
+                .get(i + 1)
+                .is_none_or(|(next, _, _)| next.start_ns() != end)
+            {
+                source.isolated_edge(path, end, range, lead, false)?;
+            }
+        }
+    }
     for pair in staged.windows(2) {
         cancelled(cancel)?;
         let [(prev, left, _), (next, right, _)] = pair else {
@@ -230,6 +299,7 @@ pub(in crate::chapter::split) fn clean(
             continue;
         }
         let (aligned, lead) = clock(next.index);
+        let aligned = aligned.map(|r| r.0);
         let half = (source.scale - 1) / 2;
         if aligned.is_some_and(|time| time.abs_diff(cut) > half) {
             continue;
@@ -249,7 +319,7 @@ pub(in crate::chapter::split) fn clean(
         let before = (source.scale - after) % source.scale;
         let (origin, prev_lead) = clock(prev.index);
         let boundary = cut
-            .saturating_sub(origin.unwrap_or(prev.start_ns()))
+            .saturating_sub(origin.map_or(prev.start_ns(), |r| r.0))
             .saturating_add(prev_lead);
         // If there is no ChapterTimeEnd, an AC-3 packet can extend a file
         // beyond its last picture. Prefer the actual video cut over Duration.

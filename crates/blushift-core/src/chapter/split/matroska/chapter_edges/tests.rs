@@ -76,9 +76,9 @@ fn run_with_video_start(
     for _ in 0..2 {
         clean(&plan, &staged, &AtomicBool::new(false), |i| {
             if i == 0 {
-                (Some(0), 0)
+                (Some((0, aligned.unwrap_or(cut))), 0)
             } else {
-                (aligned, LEAD)
+                (aligned.map(|start| (start, 2 * SECOND)), LEAD)
             }
         })
         .unwrap();
@@ -173,6 +173,80 @@ fn a_matching_uid_alone_does_not_prove_a_rounding_artifact() {
     let right = video(&[mark(2, LEAD, LEAD + SECOND)]);
     let (x, y) = run_case(source, left.clone(), right.clone(), cut);
     assert_eq!((x, y), (left, right));
+}
+
+#[test]
+fn isolated_selection_removes_only_the_exact_video_rounding_at_both_ends() {
+    let root = temp_root("isolated-chapter");
+    let start = SECOND + FRACTION;
+    let end = 2 * SECOND - FRACTION;
+    let original = video(&[
+        mark(101, 0, start),
+        mark(102, start, end),
+        mark(103, end, 3 * SECOND),
+    ]);
+    let mut plan = MkvSplitPlan {
+        source_mkv: root.join("source.mkv"),
+        output_dir: root.clone(),
+        parts_spec: String::new(),
+        total_duration_ns: None,
+        source_duration_ns: None,
+        true_hd_preroll: true,
+        segments: vec![PlannedSplitSegment {
+            index: 0,
+            file_name: String::new(),
+            target_path: PathBuf::new(),
+            ranges: vec![PlannedSplitRange {
+                start_ns: start,
+                end_ns: Some(end),
+            }],
+        }],
+    };
+    fs::write(&plan.source_mkv, &original).unwrap();
+    let path = root.join("excerpt.mkv");
+    let run = |plan: &MkvSplitPlan, clock, lead, gap| {
+        let local_end = lead + SECOND;
+        let excerpt = video(&[
+            mark(1, lead, lead + gap),
+            mark(2, lead + gap, local_end - gap),
+            mark(3, local_end - gap, local_end),
+        ]);
+        fs::write(&path, &excerpt).unwrap();
+        let staged = [(&plan.segments[0], path.clone(), excerpt.len() as u64)];
+        for _ in 0..2 {
+            clean(plan, &staged, &AtomicBool::new(false), |_| (clock, lead)).unwrap();
+        }
+        let result = fs::read(&path).unwrap();
+        assert_eq!(result.len(), excerpt.len());
+        let marks = Table::read(&path).unwrap().marks;
+        if marks.len() == 1 {
+            assert_eq!(marks[0].uid, 2);
+            assert_eq!(marks[0].start, lead);
+        } else {
+            assert_eq!(result, excerpt);
+        }
+        marks.len()
+    };
+    let aligned = Some((SECOND, 2 * SECOND));
+    for lead in [0, LEAD] {
+        assert_eq!(run(&plan, aligned, lead, FRACTION), 1);
+        assert_eq!(run(&plan, aligned, lead, FRACTION - 1), 3);
+        assert_eq!(run(&plan, None, lead, FRACTION), 3);
+        assert_eq!(
+            run(
+                &plan,
+                Some((SECOND + 1_000_000, 2 * SECOND + 1_000_000)),
+                lead,
+                FRACTION
+            ),
+            3
+        );
+    }
+    plan.segments[0].ranges[0].start_ns += 1;
+    plan.segments[0].ranges[0].end_ns = Some(end + 1);
+    assert_eq!(run(&plan, aligned, LEAD, FRACTION), 3);
+    assert_eq!(fs::read(&plan.source_mkv).unwrap(), original);
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

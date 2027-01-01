@@ -30,12 +30,12 @@ import urllib.request
 import zipfile
 
 VERSION = 1
-COMMIT = "10dc4000c6bbe14d8c493ec186b5cfecdff9153c"
+COMMIT = "763f6714d2aa41f8e64577cfa3ea78ca55d0e7c6"
 URL = f"https://codeload.github.com/TheDiscDb/data/tar.gz/{COMMIT}"
 ROOT = f"data-{COMMIT}/"
 OUTPUT = Path(__file__).resolve().parents[2] / "crates/blushift-engine/data/disc-catalog"
 # SHA-256 over sorted UTF-8 relative path, NUL, raw SHA-256 digest triples.
-INPUT_DIGEST = "4693db6e1b5ddda05596e0dc9a30d9912793dd3bcfed73f111bbd1a467680113"
+INPUT_DIGEST = "3f05ff4d30a9227f2bdf09ec5da5ee0e40a46d9ded025ce829150621fdc412e1"
 MAX_RECORD = 4 * 1024 * 1024
 MAX_CHAPTER = 4096
 DISC = re.compile(r"data/(movie|series|sets)/([^/]+)/([^/]+)/disc([0-9]+)\.json")

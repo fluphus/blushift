@@ -1,39 +1,39 @@
 {
   "version": 1,
   "repository": "https://github.com/TheDiscDb/data",
-  "commit": "10dc4000c6bbe14d8c493ec186b5cfecdff9153c",
+  "commit": "763f6714d2aa41f8e64577cfa3ea78ca55d0e7c6",
   "license": "MIT",
-  "selected_source_sha256": "4693db6e1b5ddda05596e0dc9a30d9912793dd3bcfed73f111bbd1a467680113",
+  "selected_source_sha256": "3f05ff4d30a9227f2bdf09ec5da5ee0e40a46d9ded025ce829150621fdc412e1",
   "counts": {
-    "Blu-ray_discs": 4788,
-    "DVD_discs": 1836,
-    "UHD_discs": 1247,
-    "box_set_references": 714,
-    "box_sets": 100,
-    "discs": 7871,
+    "Blu-ray_discs": 4886,
+    "DVD_discs": 2111,
+    "UHD_discs": 1262,
+    "box_set_references": 742,
+    "box_sets": 105,
+    "discs": 8259,
     "empty_discs": 5,
-    "episode_titles": 20017,
+    "episode_titles": 21171,
     "excluded_sources": 182,
-    "indexed_sizes": 242363,
-    "movie_discs": 3939,
-    "named_chapters": 39407,
-    "named_titles": 63821,
-    "series_discs": 3932,
-    "titles": 352939,
-    "titles_with_chapters": 3077
+    "indexed_sizes": 250303,
+    "movie_discs": 4072,
+    "named_chapters": 40379,
+    "named_titles": 68239,
+    "series_discs": 4187,
+    "titles": 364909,
+    "titles_with_chapters": 3176
   },
   "files": {
     "catalog.zip": {
-      "bytes": 5577109,
-      "sha256": "ea2589f0e68a46c65dae1bc9f09c966942c05d550b890095d9f926268326fdb6"
+      "bytes": 5764463,
+      "sha256": "baf639c00afb67faecb7ae57661a0b83881315edb0190c044abbeb02cf5a5bbd"
     },
     "catalog.json": {
-      "bytes": 32221967,
-      "sha256": "f16262cf1db0df7d7d840984bcb1e3119b3d02c6458e21cc68a5de6b654ac501"
+      "bytes": 33399086,
+      "sha256": "0da79f63758c58a93e7142a72bb322523047f27066f6131ecfc8920bfbaaff86"
     },
     "index.bin": {
-      "bytes": 2033368,
-      "sha256": "58fefa9e297e2ee14db73da93f2bf7a8a55fabd3b2ed76b44bc0865732c040f5"
+      "bytes": 2101544,
+      "sha256": "0eea71b6fc6cd24c666f3d7ce11842341d2a9e615582e40217eaac71878f1eff"
     },
     "LICENSE": {
       "bytes": 1067,

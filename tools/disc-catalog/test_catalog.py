@@ -165,7 +165,7 @@ class PackagedCatalogTests(unittest.TestCase):
         catalog, index = io.BytesIO(self.catalog), io.BytesIO(self.index)
         self.assertEqual(catalog.readline(), b'{"version":1,"commit":"' + guide.COMMIT.encode() + b'","discs":[\n')
         magic, count = struct.unpack("<8sI", index.read(12))
-        self.assertEqual((magic, count), (b"BSGUIDE1", 7871))
+        self.assertEqual((magic, count), (b"BSGUIDE1", 8259))
         totals = {"discs": count, "titles": 0, "indexed_sizes": 0, "named_chapters": 0,
                   "episode_titles": 0, "named_titles": 0, "titles_with_chapters": 0,
                   "empty_discs": 0, "Blu-ray_discs": 0, "UHD_discs": 0, "DVD_discs": 0}
@@ -210,9 +210,42 @@ class PackagedCatalogTests(unittest.TestCase):
                     totals["named_chapters"] += bool(name)
         self.assertEqual(catalog.read(), b"]}\n")
         self.assertEqual(index.read(), b"")
-        self.assertEqual(totals["titles"], 352939)
+        self.assertEqual(totals["titles"], 364909)
         for key, value in totals.items():
             self.assertEqual(self.manifest["counts"][key], value)
+
+    def test_refresh_corrected_classifications(self):
+        rows = {d.get("hash"): d for d in json.loads(self.catalog)["discs"]
+                if d.get("hash") in {
+                    "E8336804ED38A5D8B55DA40728804E9C",
+                    "64BF465907B9A1C8DF015FC4A10B507B",
+                    "A2329E7FEF0D0E7B4DBCCF68AD6A38E9",
+                    "F497F3EC6CCB3A9502B00838307AED35",
+                }}
+        avatar = rows["E8336804ED38A5D8B55DA40728804E9C"]
+        self.assertEqual(len(avatar["titles"]), 277)
+        self.assertEqual([(t["source"], t["name"]) for t in avatar["titles"]
+                          if t.get("type") == "MainMovie"], [
+            ("00800.mpls", "Avatar: The Way of Water"),
+            ("00801.mpls", "Avatar: The Way of Water (Spanish)"),
+        ])
+        free_guy = rows["64BF465907B9A1C8DF015FC4A10B507B"]
+        self.assertEqual(len(free_guy["titles"]), 64)
+        self.assertEqual([(t["source"], t["name"]) for t in free_guy["titles"]
+                          if t.get("type") == "MainMovie"], [("00800.mpls", "Free Guy")])
+        twin_peaks = rows["A2329E7FEF0D0E7B4DBCCF68AD6A38E9"]
+        self.assertEqual(len(twin_peaks["titles"]), 50)
+        self.assertEqual(sorted((t["type"], t["season"], t["episode"]) for t in twin_peaks["titles"]
+                                if t.get("name") == "Log Lady Introduction"),
+                         [("Extra", "00", str(i)) for i in range(45, 50)])
+        pixar = rows["F497F3EC6CCB3A9502B00838307AED35"]
+        self.assertEqual(len(pixar["titles"]), 57)
+        self.assertEqual([(t["source"], t["type"], t["name"]) for t in pixar["titles"]
+                          if t.get("name") in {"Beach Chair (Animation Test)", "Luxo Jr. (Pencil Test)"}], [
+            ("00020.mpls", "Other", "Beach Chair (Animation Test)"),
+            ("00021.mpls", "Other", "Beach Chair (Animation Test)"),
+            ("00024.m2ts", "Other", "Luxo Jr. (Pencil Test)"),
+        ])
 
     def test_requested_releases(self):
         releases = {}

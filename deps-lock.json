@@ -1,8 +1,8 @@
 {
   "schema": 1,
-  "catalogVersion": 2026121702,
+  "catalogVersion": 2027010201,
   "releaseChannel": "stable",
-  "generatedAt": "2026-12-17T15:15:50Z",
+  "generatedAt": "2027-01-02T08:29:04Z",
   "expiresAt": "2027-06-12T22:46:00Z",
   "notes": "Blushift 依赖单一真值源（R67/L1）。Rust 侧 app/src-tauri/src/deps/manifest.rs 用 include_str! 编译进二进制；tools/packaging/*.ps1 直接读取本文件。升级依赖必须改这里并同步 docs/DEPENDENCIES.md。mirror 条目默认 enabled=false（占位）：运营方部署不可变自建镜像（内容寻址路径）后把 enabled 改为 true 并重新打包，详见 docs/DEPENDENCIES.md §7。R75 起每个组件的官方获取入口记录在 links（vendorPage/downloadPage/downloadUrl/checksumUrl/notes），不随包分发的外部工具（MakeMKV/WebView2）记录在同级 vendorLinks；运行期只允许打开本文件中经 HTTPS + 域名白名单校验的 URL（deps/vendor.rs），不接受前端传入任意 URL，也不自动下载/静默安装。",
   "vendorLinks": {
@@ -350,8 +350,8 @@
       "displayName": "libbluray BD-J JAR 1.5.1",
       "links": {
         "vendorPage": "https://www.videolan.org/developers/libbluray.html",
-        "downloadPage": "https://download.videolan.org/pub/videolan/libbluray/1.5.1/",
-        "notes": "VideoLAN 官方 libbluray 页面与 1.5.1 发布目录；jar 随 mpv full 包提供，不单独下载。"
+        "downloadPage": "https://code.videolan.org/videolan/libbluray/-/tree/a24f4fad4d62893de647abc8671397747b2359dd",
+        "notes": "VideoLAN 官方 libbluray 页面与 1.5.1 标签对应的固定提交源码；jar 随 mpv full 包提供，不单独下载。"
       },
       "acquisition": "from-archive",
       "source": "mpv",
@@ -360,10 +360,10 @@
       "targetRoot": "deps",
       "license": "LGPL-2.1",
       "sourceUrls": [
-        "https://code.videolan.org/videolan/libbluray/-/tree/1.5.1",
-        "https://download.videolan.org/pub/videolan/libbluray/1.5.1/"
+        "https://code.videolan.org/videolan/libbluray/-/tree/a24f4fad4d62893de647abc8671397747b2359dd",
+        "https://code.videolan.org/videolan/libbluray/-/archive/a24f4fad4d62893de647abc8671397747b2359dd/libbluray-a24f4fad4d62893de647abc8671397747b2359dd.tar.gz"
       ],
-      "sourceArchiveUrl": "https://download.videolan.org/pub/videolan/libbluray/1.5.1/libbluray-1.5.1.tar.bz2",
+      "sourceArchiveUrl": "https://code.videolan.org/videolan/libbluray/-/archive/a24f4fad4d62893de647abc8671397747b2359dd/libbluray-a24f4fad4d62893de647abc8671397747b2359dd.tar.gz",
       "pinnedBinaries": {
         "libbluray-j2se-1.5.1.jar": "82d2235e405adfb6e2392d71f280087c1381d2ad7a54426c4c965144666b8c64",
         "libbluray-awt-j2se-1.5.1.jar": "6783365f9766f08c0a16e478629ecb9638c0ce50e6624bb4a7ebd7dc59559383"

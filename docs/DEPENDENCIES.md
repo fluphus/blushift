@@ -55,4 +55,6 @@ Blushift uses [GPL-3.0-or-later](../LICENSE). [NOTICE](../NOTICE) records third-
 | Disc catalog | [TheDiscDb/data](https://github.com/TheDiscDb/data) under the [MIT license](../crates/blushift-engine/data/disc-catalog/LICENSE). The [manifest](../crates/blushift-engine/data/disc-catalog/manifest.json) pins the source and digests. Redistribution includes the license in [NOTICE](../NOTICE). |
 | Reference data | [EAC calibration data](../crates/blushift-engine/data/EAC-REFERENCE-DISCS.README.md) is included with permission. AccurateRip offsets and the Redump snapshot have their own terms. See [NOTICE](../NOTICE). |
 
+The pinned libbluray 1.5.1 source archive now points to the [exact upstream tag commit](https://code.videolan.org/videolan/libbluray/-/tree/a24f4fad4d62893de647abc8671397747b2359dd), because the old release directory does not provide the archive. This changes source links only; the mpv full build and matching JARs remain pinned to the same binaries.
+
 For binary distributions, follow the [packaging guide](PACKAGING.md). Include the corresponding sources for every covered component, its build scripts and required license texts. A link to an upstream homepage does not supply those materials.

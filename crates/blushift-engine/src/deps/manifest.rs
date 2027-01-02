@@ -2192,9 +2192,9 @@ mod tests {
         assert_eq!(lock.schema, DEPS_LOCK_SCHEMA);
         assert!(lock.catalog_version > 0);
         assert_eq!(lock.release_channel, "stable");
-        assert_eq!(lock.generated_at, "2026-12-17T15:15:50Z");
+        assert_eq!(lock.generated_at, "2027-01-02T08:29:04Z");
         assert_eq!(lock.expires_at, "2027-06-12T22:46:00Z");
-        assert_eq!(lock.catalog_version, 2026121702);
+        assert_eq!(lock.catalog_version, 2027010201);
         let expected_keys: Vec<&str> = FIXED_COMPONENT_KEYS
             .iter()
             .chain(CD_COMPONENT_KEYS.iter())
@@ -2627,6 +2627,15 @@ mod tests {
         assert_eq!(
             source_archive_url(FLAC_ID),
             Some("https://downloads.xiph.org/releases/flac/flac-1.5.0.tar.xz")
+        );
+        // libbluray 1.5.1 的对应源码固定到官方标签所指向的提交。
+        assert_eq!(
+            source_code_url("mpv_libbluray_j2se"),
+            Some("https://code.videolan.org/videolan/libbluray/-/tree/a24f4fad4d62893de647abc8671397747b2359dd")
+        );
+        assert_eq!(
+            source_archive_url("libbluray-jar"),
+            Some("https://code.videolan.org/videolan/libbluray/-/archive/a24f4fad4d62893de647abc8671397747b2359dd/libbluray-a24f4fad4d62893de647abc8671397747b2359dd.tar.gz")
         );
         assert_eq!(source_code_url("unknown"), None);
         assert_eq!(source_archive_url("unknown"), None);

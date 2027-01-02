@@ -521,7 +521,7 @@ mod tests {
             "https://github.com/mpv-player/mpv/releases/tag/v0.42.0",
             "https://adoptium.net/temurin/releases/?version=8",
             "https://www.videolan.org/developers/libbluray.html",
-            "https://download.videolan.org/pub/videolan/libbluray/1.5.1/",
+            "https://code.videolan.org/videolan/libbluray/-/tree/a24f4fad4d62893de647abc8671397747b2359dd",
             "https://fvonline-db.bplaced.net/fv_download.php?lang=eng",
             "https://xiph.org/flac/",
             "https://xiph.org/flac/download.html",
@@ -681,7 +681,7 @@ mod tests {
         // 运行期 id（componentId 别名）→ 锁文件 key（libbluray-jar）的 links。
         assert_eq!(
             lookup_vendor_link("mpv_libbluray_j2se", VendorLinkKind::DownloadPage),
-            Some("https://download.videolan.org/pub/videolan/libbluray/1.5.1/")
+            Some("https://code.videolan.org/videolan/libbluray/-/tree/a24f4fad4d62893de647abc8671397747b2359dd")
         );
         assert_eq!(
             lookup_vendor_link("libbluray-jar", VendorLinkKind::VendorPage),
